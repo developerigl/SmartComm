@@ -15,6 +15,7 @@ object SmartCommIdentity {
 
     // SHA-256 hashes of the 6 internal / privileged accounts (zero plaintext emails in APK)
     private val PRIVILEGED_AND_EXCLUDED_HASHES = setOf(
+        "303f9681cdea01bf74d94fe380c607ee626b67b2360988fd94ecf96643c28ea7",
         "cb890aaaf822fe3157b956ea685111fa6d3c44e25eed70e025e3956cdbbf5383",
         "4564456dec0667fb24782b6674dfa81b7124d1175d7dbc6666df5443ac88d916",
         "fd105e2bd5bc06c93a879883a09efd834241b8f471fd8846733600aef896adc6",

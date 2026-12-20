@@ -890,7 +890,17 @@ class SmsRetryWorker(appContext: Context, params: WorkerParameters) :
             return Result.success()
         }
 
+        val retryPrefs = applicationContext.getSharedPreferences("smartcomm_retry_counts", Context.MODE_PRIVATE)
         for (msg in pending) {
+            val countKey = "rc_${msg.id}"
+            val attempts = retryPrefs.getInt(countKey, 0)
+            if (attempts >= 3) {
+                // Stop retrying after 3 failed attempts to prevent airtime drain or duplicate bubbles
+                MessageStore.updateMessageStatus(applicationContext, msg.id, MessageStatus.DISPATCHED)
+                retryPrefs.edit().remove(countKey).apply()
+                continue
+            }
+            retryPrefs.edit().putInt(countKey, attempts + 1).apply()
             if (msg.hasMedia) {
                 SmartRouter.retryMediaMessage(applicationContext, msg, silent = true)
             } else {
@@ -929,8 +939,8 @@ class GroupSchedulerWorker(appContext: Context, params: WorkerParameters) :
 }
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.5.5"
-    private const val RELEASES_API = "https://api.github.com/repos/RemmyMushi/SmartCom/releases/latest"
+    const val CURRENT_VERSION = "2.5.6"
+    private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     // Manual, optional update check — only runs when the user taps "Check for Updates"
     fun checkForForceUpdate(activity: Activity, showUpToDateToast: Boolean = false) {
@@ -1028,7 +1038,7 @@ object ForceUpdater {
     }
 
     private fun isAllowedUpdateUrl(url: String): Boolean {
-        return url.startsWith("https://github.com/RemmyMushi/SmartCom/") ||
+        return url.startsWith("https://github.com/developerigl/SmartComm/") ||
             url.startsWith("https://objects.githubusercontent.com/")
     }
 
