@@ -65,6 +65,7 @@ object MessageStore {
     private const val PREFS = "smartcomm_prefs"
     private const val PREFS_DELETED = "smartcomm_deleted_threads"
     private const val PREFS_DELETED_MSGS = "smartcomm_deleted_single_msgs"
+    private const val PREFS_ARCHIVED_MSGS = "smartcomm_archived_single_msgs"
     private const val PREFS_THREAD_META = "smartcomm_thread_meta"
     private val gson = Gson()
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -322,6 +323,62 @@ object MessageStore {
         return getMessages(context)
             .filter { ContactAndCallStore.normalizeNumber(it.sender) == key }
             .sortedBy { it.timestamp }
+    }
+
+    @Synchronized
+    fun getArchivedMessages(context: Context): MutableList<ChatMessage> {
+        val raw = context.getSharedPreferences(PREFS_ARCHIVED_MSGS, Context.MODE_PRIVATE)
+            .getString("archived_enc", null) ?: return mutableListOf()
+        val json = SecurityVault.decrypt(raw)
+        if (json.isBlank()) return mutableListOf()
+        return try {
+            val type = object : TypeToken<List<ChatMessage>>() {}.type
+            (gson.fromJson<List<ChatMessage>>(json, type) ?: emptyList()).toMutableList()
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    @Synchronized
+    private fun saveArchivedMessages(context: Context, list: List<ChatMessage>) {
+        val trimmed = list.sortedByDescending { it.timestamp }.take(500)
+        val enc = SecurityVault.encryptStrict(gson.toJson(trimmed)) ?: return
+        context.getSharedPreferences(PREFS_ARCHIVED_MSGS, Context.MODE_PRIVATE)
+            .edit().putString("archived_enc", enc).apply()
+    }
+
+    @Synchronized
+    fun archiveMessage(context: Context, msg: ChatMessage) {
+        val remaining = getMessages(context).filter { it.id != msg.id }
+        saveAllMessages(context, remaining)
+
+        val archived = getArchivedMessages(context)
+        if (archived.none { it.id == msg.id }) {
+            archived.add(0, msg)
+            saveArchivedMessages(context, archived)
+        }
+        SmartRouter.notifyUi(context)
+    }
+
+    @Synchronized
+    fun unarchiveMessage(context: Context, msg: ChatMessage) {
+        val archived = getArchivedMessages(context).filter { it.id != msg.id }
+        saveArchivedMessages(context, archived)
+
+        val active = getMessages(context).toMutableList()
+        if (active.none { it.id == msg.id }) {
+            active.add(0, msg)
+            active.sortByDescending { it.timestamp }
+            saveAllMessages(context, active)
+        }
+        SmartRouter.notifyUi(context)
+    }
+
+    @Synchronized
+    fun deleteArchivedMessage(context: Context, msgId: String) {
+        val archived = getArchivedMessages(context).filter { it.id != msgId }
+        saveArchivedMessages(context, archived)
+        SmartRouter.notifyUi(context)
     }
 
     @Synchronized
@@ -939,7 +996,7 @@ class GroupSchedulerWorker(appContext: Context, params: WorkerParameters) :
 }
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.6.1"
+    const val CURRENT_VERSION = "2.6.2"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     // Manual, optional update check — only runs when the user taps "Check for Updates"

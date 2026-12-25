@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity() {
         data class ContactItem(val entry: ContactEntry) : DirectoryRow()
     }
 
-    private enum class MsgFilter { ALL, UNREAD, SNOOZED }
+    private enum class MsgFilter { ALL, UNREAD, SNOOZED, ARCHIVED }
 
     private data class ThreadUiModel(
         val thread: ContactThread,
@@ -108,11 +108,28 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnModeFavorites: ImageView
     private lateinit var btnDialpadFab: ImageView
 
+    private lateinit var searchContainer: LinearLayout
+    private lateinit var tvHeaderOnlinePill: TextView
     private lateinit var tabCalls: TextView
     private lateinit var tabMessages: TextView
-    private lateinit var tabGroups: TextView
     private lateinit var tabStatus: TextView
+    private lateinit var tabGroups: TextView
     private lateinit var tabSecurity: TextView
+    private lateinit var indCalls: ActiveTabBlossomUnderlineView
+    private lateinit var indMessages: ActiveTabBlossomUnderlineView
+    private lateinit var indStatus: ActiveTabBlossomUnderlineView
+    private lateinit var indGroups: ActiveTabBlossomUnderlineView
+    private lateinit var indSecurity: ActiveTabBlossomUnderlineView
+    private lateinit var navCallsIcon: View
+    private lateinit var navChatsIcon: View
+    private lateinit var navStatusIcon: View
+    private lateinit var navGroupsIcon: View
+    private lateinit var navSecurityIcon: View
+    private lateinit var navCallsLabel: TextView
+    private lateinit var navChatsLabel: TextView
+    private lateinit var navStatusLabel: TextView
+    private lateinit var navGroupsLabel: TextView
+    private lateinit var navSecurityLabel: TextView
     private var snowfallView: ChristmasSnowfallView? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -202,72 +219,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         SecurityVault.applyScreenProtection(this)
         if (TamperDefenseGuard.enforceOrShowLockScreen(this)) return
-        setContentView(R.layout.activity_main)
-
+        buildCherishingBlossomMainUi()
         MessageNotifications.ensureChannels(this)
-
-        etSearch = findViewById(R.id.etSearch)
-        btnQuickAction = findViewById(R.id.btnQuickAction)
-        hsvFilters = findViewById(R.id.hsvFilters)
-        llFilterBar = findViewById(R.id.llFilterBar)
-        hsvFrequent = findViewById(R.id.hsvFrequent)
-        llFrequentContacts = findViewById(R.id.llFrequentContacts)
-        svMainContent = findViewById(R.id.svMainContent)
-        llMainList = findViewById(R.id.llMainList)
-
-        llContactsDirectoryContainer = findViewById(R.id.llContactsDirectoryContainer)
-        tvContactsCountHeader = findViewById(R.id.tvContactsCountHeader)
-        btnAddNewContactInline = findViewById(R.id.btnAddNewContactInline)
-        lvContactsDirectory = findViewById(R.id.lvContactsDirectory)
-
-        llFloatingBottomBar = findViewById(R.id.llFloatingBottomBar)
-        llCallModePill = findViewById(R.id.llCallModePill)
-        btnModeHistory = findViewById(R.id.btnModeHistory)
-        btnModeContacts = findViewById(R.id.btnModeContacts)
-        btnModeFavorites = findViewById(R.id.btnModeFavorites)
-        btnDialpadFab = findViewById(R.id.btnDialpadFab)
-
-        tabCalls = findViewById(R.id.tabCalls)
-        tabMessages = findViewById(R.id.tabMessages)
-        tabGroups = findViewById(R.id.tabGroups)
-        tabSecurity = findViewById(R.id.tabSecurity)
-
-        // Dynamically insert the Online/Offline STATUS tab into the existing tab bar
-        tabStatus = TextView(this).apply {
-            text = "Status"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#8A94A6"))
-            typeface = tabCalls.typeface
-            setPadding(tabCalls.paddingLeft, tabCalls.paddingTop, tabCalls.paddingRight, tabCalls.paddingBottom)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        (tabCalls.parent as? LinearLayout)?.let { tabBar ->
-            val msgIdx = tabBar.indexOfChild(tabMessages)
-            if (msgIdx >= 0) {
-                tabBar.addView(tabStatus, msgIdx + 1)
-            } else {
-                tabBar.addView(tabStatus)
-            }
-        }
-
-        // Cherishing Blossom Christmas Dark styling
-        etSearch.background = UiHelpers.makeRoundedDrawable(
-            this,
-            Color.parseColor(ChristmasTheme.CARD_DARK),
-            23,
-            Color.parseColor(ChristmasTheme.CARD_STROKE)
-        )
-        btnQuickAction.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor(ChristmasTheme.BLOSSOM_CORAL), 14)
-        btnDialpadFab.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor(ChristmasTheme.BLOSSOM_CORAL), 18)
         snowfallView = ChristmasTheme.attachGentleSnowfall(this)
-        llCallModePill.background = UiHelpers.makeRoundedDrawable(
-            this,
-            Color.parseColor("#1A1F29"),
-            28,
-            Color.parseColor("#2A3242")
-        )
-        btnAddNewContactInline.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor("#1A2B44"), 16)
 
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -307,6 +261,9 @@ class MainActivity : AppCompatActivity() {
         tabStatus.setOnClickListener { switchTab(ActiveTab.STATUS) }
         tabGroups.setOnClickListener { switchTab(ActiveTab.GROUPS) }
         tabSecurity.setOnClickListener { switchTab(ActiveTab.SECURITY) }
+
+        // Initialize Cherishing Blossom top underline, snow-capped bottom nav icons & Calls-only dialpad on frame 1
+        switchTab(ActiveTab.CALLS)
 
         requestRequiredPermissions()
         scheduleMonthlyGroupsWorker()
@@ -435,10 +392,23 @@ class MainActivity : AppCompatActivity() {
         permissionLauncher.launch(perms.toTypedArray())
     }
 
+    private fun updateHeaderOnlineBadge() {
+        val online = MediaRelayHelper.isDataAvailable(this)
+        tvHeaderOnlinePill.text = if (online) "● Online" else "○ Offline"
+        tvHeaderOnlinePill.setTextColor(Color.parseColor(if (online) "#6EE7B7" else "#FDA4AF"))
+        tvHeaderOnlinePill.background = UiHelpers.makeRoundedDrawable(
+            this,
+            Color.parseColor(if (online) "#0D2B22" else "#2E151B"),
+            16,
+            Color.parseColor(if (online) "#10B981" else "#FB7185")
+        )
+    }
+
     private fun switchTab(tab: ActiveTab) {
         activeTab = tab
-        val activeColor = Color.parseColor(ChristmasTheme.BLOSSOM_PINK)
-        val inactiveColor = Color.parseColor("#8A94A6")
+        updateHeaderOnlineBadge()
+        val activeColor = Color.parseColor(ChristmasTheme.BLOSSOM_WARM)
+        val inactiveColor = Color.parseColor("#8B9BB4")
 
         tabCalls.setTextColor(if (tab == ActiveTab.CALLS) activeColor else inactiveColor)
         tabMessages.setTextColor(if (tab == ActiveTab.MESSAGES) activeColor else inactiveColor)
@@ -446,9 +416,38 @@ class MainActivity : AppCompatActivity() {
         tabGroups.setTextColor(if (tab == ActiveTab.GROUPS) activeColor else inactiveColor)
         tabSecurity.setTextColor(if (tab == ActiveTab.SECURITY) activeColor else inactiveColor)
 
-        llFloatingBottomBar.visibility =
-            if (tab == ActiveTab.CALLS || tab == ActiveTab.MESSAGES) View.VISIBLE else View.GONE
+        indCalls.isActiveTab = (tab == ActiveTab.CALLS)
+        indMessages.isActiveTab = (tab == ActiveTab.MESSAGES)
+        indStatus.isActiveTab = (tab == ActiveTab.STATUS)
+        indGroups.isActiveTab = (tab == ActiveTab.GROUPS)
+        indSecurity.isActiveTab = (tab == ActiveTab.SECURITY)
+
+        fun styleBottomNav(iconView: View, labelView: TextView, iconType: BlossomIconType, selected: Boolean) {
+            val tint = if (selected) Color.parseColor(ChristmasTheme.BLOSSOM_PINK) else Color.parseColor("#94A3B8")
+            iconView.background = BlossomIconDrawable(this, iconType, tint, activeBlossomAccent = selected)
+            labelView.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
+            labelView.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        }
+        styleBottomNav(navCallsIcon, navCallsLabel, BlossomIconType.CALLS, tab == ActiveTab.CALLS)
+        styleBottomNav(navChatsIcon, navChatsLabel, BlossomIconType.CHATS, tab == ActiveTab.MESSAGES)
+        styleBottomNav(navStatusIcon, navStatusLabel, BlossomIconType.STATUS, tab == ActiveTab.STATUS)
+        styleBottomNav(navGroupsIcon, navGroupsLabel, BlossomIconType.GROUPS, tab == ActiveTab.GROUPS)
+        styleBottomNav(navSecurityIcon, navSecurityLabel, BlossomIconType.SECURITY, tab == ActiveTab.SECURITY)
+
+        // Search bar ONLY on Calls, Chats, Status, and Groups — REMOVED on Security!
+        searchContainer.visibility = if (tab == ActiveTab.SECURITY) View.GONE else View.VISIBLE
+        etSearch.hint = when (tab) {
+            ActiveTab.CALLS -> "Search calls & contacts..."
+            ActiveTab.MESSAGES -> "Search chats & messages..."
+            ActiveTab.STATUS -> "Search statuses..."
+            ActiveTab.GROUPS -> "Search offline SMS groups..."
+            ActiveTab.SECURITY -> ""
+        }
+
+        // Dialpad FAB ONLY on Calls tab (never on Chats or any other tab!)
+        llFloatingBottomBar.visibility = if (tab == ActiveTab.CALLS) View.VISIBLE else View.GONE
         llCallModePill.visibility = if (tab == ActiveTab.CALLS) View.VISIBLE else View.GONE
+        btnDialpadFab.visibility = if (tab == ActiveTab.CALLS) View.VISIBLE else View.GONE
 
         if (tab != ActiveTab.CALLS) {
             hsvFilters.visibility = View.GONE
@@ -914,7 +913,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 textSize = 24f
                 gravity = Gravity.CENTER
-                background = UiHelpers.makeCircleDrawable(UiHelpers.avatarColorFor(name))
+                background = BlossomRingDrawable(this@MainActivity, UiHelpers.avatarColorFor(name), ringWidthDp = 2.4f, showBlossomBadge = true)
                 layoutParams = LinearLayout.LayoutParams(
                     UiHelpers.dp(this@MainActivity, 60),
                     UiHelpers.dp(this@MainActivity, 60)
@@ -1022,6 +1021,7 @@ class MainActivity : AppCompatActivity() {
                     MsgFilter.ALL -> true
                     MsgFilter.UNREAD -> m.isUnread
                     MsgFilter.SNOOZED -> m.snoozeUntilMs > 0L
+                    MsgFilter.ARCHIVED -> false
                 }
                 if (!matchesFilter) return@filter false
                 if (querySnap.isBlank()) return@filter true
@@ -1035,10 +1035,13 @@ class MainActivity : AppCompatActivity() {
                     return@post
                 }
                 llMainList.removeAllViews()
-                addHolidayStatusStrip()
+                updateHeaderOnlineBadge()
                 addParallelModeBannerIfNeeded()
+                addCompactStatusStripToChats()
 
-                // Message Filter Bar: All | Unread | Snoozed
+                val archivedList = MessageStore.getArchivedMessages(this)
+
+                // Message Filter Bar: All | Unread | Snoozed | Archived
                 val filterRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     layoutParams = LinearLayout.LayoutParams(
@@ -1051,14 +1054,15 @@ class MainActivity : AppCompatActivity() {
                 val pills = listOf(
                     Triple("All (${allModels.size})", MsgFilter.ALL, false),
                     Triple("Unread ($totalUnread)", MsgFilter.UNREAD, totalUnread > 0),
-                    Triple("Snoozed ($totalSnoozed)", MsgFilter.SNOOZED, false)
+                    Triple("Snoozed ($totalSnoozed)", MsgFilter.SNOOZED, false),
+                    Triple("Archived (${archivedList.size})", MsgFilter.ARCHIVED, false)
                 )
                 for ((label, mode, highlight) in pills) {
                     val selected = (msgFilter == mode)
                     val bgHex = when {
-                        selected -> "#1D6BFF"
-                        highlight -> "#142642"
-                        else -> "#1C212A"
+                        selected -> ChristmasTheme.BLOSSOM_CORAL
+                        highlight -> "#1C2E4A"
+                        else -> ChristmasTheme.CARD_DARK
                     }
                     val pill = TextView(this).apply {
                         text = label
@@ -1086,11 +1090,17 @@ class MainActivity : AppCompatActivity() {
                 }
                 llMainList.addView(filterRow)
 
+                if (msgFilter == MsgFilter.ARCHIVED) {
+                    renderArchivedMessagesInList(archivedList, querySnap)
+                    return@post
+                }
+
                 if (uiModels.isEmpty()) {
                     val emptyMsg = when (msgFilter) {
-                        MsgFilter.UNREAD -> "All caught up — no unread conversations."
-                        MsgFilter.SNOOZED -> "No snoozed conversations right now.\nHold any conversation to Snooze it for later."
-                        MsgFilter.ALL -> "No conversations yet.\nTap the blue dialpad icon or + button to start a chat.\n(Hold any conversation to Mark Unread, Snooze, Mute, or Delete)"
+                        MsgFilter.UNREAD -> "All caught up — no unread chats."
+                        MsgFilter.SNOOZED -> "No snoozed chats right now.\nHold any chat to Snooze it for later."
+                        MsgFilter.ARCHIVED -> "No archived messages yet."
+                        MsgFilter.ALL -> "No chats yet.\nTap + at the top right to start a new chat."
                     }
                     addEmptyMessage(emptyMsg)
                     return@post
@@ -1110,17 +1120,17 @@ class MainActivity : AppCompatActivity() {
                     val isUnread = model.isUnread
                     val isSnoozed = model.snoozeUntilMs > 0L
 
-                    val cardBg = if (isUnread) Color.parseColor("#142033") else Color.parseColor("#11151C")
+                    val cardBg = if (isUnread) Color.parseColor(ChristmasTheme.CARD_DARK_UNREAD) else Color.parseColor(ChristmasTheme.CARD_DARK)
                     val cardStroke = when {
-                        isUnread -> Color.parseColor("#1D6BFF")
-                        isSnoozed -> Color.parseColor("#B45309")
-                        else -> null
+                        isUnread -> Color.parseColor(ChristmasTheme.BLOSSOM_PINK)
+                        isSnoozed -> Color.parseColor("#D97706")
+                        else -> Color.parseColor(ChristmasTheme.CARD_STROKE)
                     }
 
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = UiHelpers.makeRoundedDrawable(this@MainActivity, cardBg, 14, cardStroke)
+                        background = SnowCapCardDrawable(this@MainActivity, cardBg, cardStroke, cornerDp = 16f, showSnowCap = true)
                         val pad = UiHelpers.dp(this@MainActivity, 12)
                         setPadding(pad, pad, pad, pad)
                         layoutParams = LinearLayout.LayoutParams(
@@ -1377,15 +1387,46 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderGroupsTab() {
         llMainList.removeAllViews()
+        updateHeaderOnlineBadge()
 
-        val btnNewGroup = createDarkButton("+ Create Monthly SMS Group", "#1D6BFF") {
+        val infoCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = SnowCapCardDrawable(
+                this@MainActivity,
+                Color.parseColor(ChristmasTheme.CARD_DARK),
+                Color.parseColor(ChristmasTheme.CARD_STROKE),
+                cornerDp = 16f,
+                showSnowCap = true
+            )
+            val p = UiHelpers.dp(this@MainActivity, 14)
+            setPadding(p, p, p, p)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+        }
+        infoCard.addView(TextView(this).apply {
+            text = "Offline SMS Groups (Zero Data Required)"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        infoCard.addView(TextView(this).apply {
+            text = "Message and chat with groups over standard SMS — works without mobile data even while online or offline."
+            setTextColor(Color.parseColor(ChristmasTheme.TEXT_MUTED))
+            textSize = 12f
+            setPadding(0, UiHelpers.dp(this@MainActivity, 4), 0, 0)
+        })
+        llMainList.addView(infoCard)
+
+        val btnNewGroup = createDarkButton("+ Create Offline SMS Group", ChristmasTheme.BLOSSOM_CORAL) {
             showCreateGroupDialog()
         }
         llMainList.addView(btnNewGroup)
 
         val groups = MessageStore.getGroups(this)
         if (groups.isEmpty()) {
-            addEmptyMessage("No monthly scheduled groups yet.\nTap the button above to create a group and tick contacts directly from your contact list.")
+            addEmptyMessage("No offline SMS groups yet.\nTap '+ Create Offline SMS Group' above to add contacts and send messages anytime with zero data.")
             return
         }
 
@@ -1399,7 +1440,7 @@ class MainActivity : AppCompatActivity() {
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor("#141922"), 16)
+                background = SnowCapCardDrawable(this@MainActivity, Color.parseColor(ChristmasTheme.CARD_DARK), Color.parseColor(ChristmasTheme.CARD_STROKE), cornerDp = 16f, showSnowCap = true)
                 val pad = UiHelpers.dp(this@MainActivity, 16)
                 setPadding(pad, pad, pad, pad)
                 layoutParams = LinearLayout.LayoutParams(
@@ -1800,40 +1841,14 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // 6. Default SMS App (Live Role Status)
-        val smsDefaultActive = DeviceSetupGuard.isDefaultSmsApp(this)
+        // 6. Clean Permissions & Modes Hub (Default Phone, Default SMS, Lock-Screen Calls, Adaptive System Permissions)
+        val allModesReady = DeviceSetupGuard.allCoreModesActive(this)
         llMainList.addView(
             createDarkButton(
-                if (smsDefaultActive) "Default SMS App: ACTIVE ✓" else "Set as Default SMS App (Parallel Mode!)",
-                if (smsDefaultActive) "#1B5E20" else "#B45309"
+                if (allModesReady) "⚙ Permissions & Modes (All Active ✓)" else "⚙ Permissions & Modes (Action Needed)",
+                if (allModesReady) "#14532D" else "#9A3412"
             ) {
-                requestDefaultSmsRole()
-            }
-        )
-
-        // 7. Default Phone App (Live Role Status)
-        val phoneDefaultActive = DeviceSetupGuard.isDefaultDialerApp(this)
-        llMainList.addView(
-            createDarkButton(
-                if (phoneDefaultActive) "Default Phone App: ACTIVE ✓" else "Set as Default Phone App (Parallel Mode!)",
-                if (phoneDefaultActive) "#1B5E20" else "#B45309"
-            ) {
-                requestDefaultDialerRole()
-            }
-        )
-
-        // 7b. Fix Parallel Mode & Xiaomi MIUI / Battery Setup
-        val parallelFixLabel = if (DeviceSetupGuard.isXiaomiDevice()) {
-            "⚙ Fix Xiaomi / MIUI Parallel Mode & Permissions"
-        } else {
-            "⚙ Fix Parallel Mode & Battery Setup"
-        }
-        llMainList.addView(
-            createDarkButton(
-                parallelFixLabel,
-                if (DeviceSetupGuard.isRunningInParallel(this) || !DeviceSetupGuard.isBatteryUnrestricted(this)) "#1D6BFF" else "#1E2530"
-            ) {
-                DeviceSetupGuard.showFixParallelModeDialog(
+                DeviceSetupGuard.showPermissionsAndModesDialog(
                     this,
                     onRequestSmsRole = { requestDefaultSmsRole() },
                     onRequestDialerRole = { requestDefaultDialerRole() }
@@ -1877,12 +1892,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun createDarkButton(label: String, hexColor: String, onClick: () -> Unit): TextView {
+        val fill = if (hexColor == "#1E2530") Color.parseColor(ChristmasTheme.CARD_DARK) else Color.parseColor(hexColor)
         return TextView(this).apply {
             text = label
             setTextColor(Color.WHITE)
             textSize = 14f
             gravity = Gravity.CENTER
-            background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor(hexColor), 14)
+            background = SnowCapCardDrawable(
+                this@MainActivity,
+                fillColor = fill,
+                strokeColor = Color.parseColor(ChristmasTheme.CARD_STROKE),
+                cornerDp = 15f,
+                showSnowCap = (hexColor == "#1E2530" || hexColor == "#0F5E4D" || hexColor == ChristmasTheme.BLOSSOM_CORAL)
+            )
             val pad = UiHelpers.dp(this@MainActivity, 14)
             setPadding(pad, pad, pad, pad)
             layoutParams = LinearLayout.LayoutParams(
@@ -1895,58 +1917,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun addHolidayStatusStrip() {
-        val online = MediaRelayHelper.isDataAvailable(this)
-        val strip = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiHelpers.makeRoundedDrawable(
-                this@MainActivity,
-                Color.parseColor(ChristmasTheme.CARD_DARK),
-                14,
-                Color.parseColor(if (online) ChristmasTheme.CARD_STROKE else "#3B2632")
-            )
-            val hp = UiHelpers.dp(this@MainActivity, 12)
-            val vp = UiHelpers.dp(this@MainActivity, 8)
-            setPadding(hp, vp, hp, vp)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = UiHelpers.dp(this@MainActivity, 10)
-            }
-        }
-        val tvBrand = TextView(this).apply {
-            text = "❄ SmartComm • Cherishing Blossom"
-            setTextColor(Color.parseColor(ChristmasTheme.FROST_WHITE))
-            textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val tvNet = TextView(this).apply {
-            text = if (online) "● Online" else "○ Offline (SMS)"
-            setTextColor(Color.parseColor(if (online) "#6EE7B7" else "#FCA5A5"))
-            textSize = 11f
-            background = UiHelpers.makeRoundedDrawable(
-                this@MainActivity,
-                Color.parseColor(if (online) "#0D2B22" else "#2E151B"),
-                12
-            )
-            setPadding(
-                UiHelpers.dp(this@MainActivity, 10),
-                UiHelpers.dp(this@MainActivity, 4),
-                UiHelpers.dp(this@MainActivity, 10),
-                UiHelpers.dp(this@MainActivity, 4)
-            )
-        }
-        strip.addView(tvBrand)
-        strip.addView(tvNet)
-        llMainList.addView(strip)
-    }
-
     private fun renderStatusTab() {
         val gen = renderGeneration.incrementAndGet()
         llMainList.removeAllViews()
-        addHolidayStatusStrip()
 
         val online = MediaRelayHelper.isDataAvailable(this)
         if (!online) {
@@ -2060,7 +2033,19 @@ class MainActivity : AppCompatActivity() {
 
                 val myDeviceId = SmartCommIdentity.getOrCreateDeviceId(this)
                 val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-                for (st in statuses) {
+                val filteredStatuses = if (searchQuery.isBlank()) {
+                    statuses
+                } else {
+                    statuses.filter {
+                        it.displayName.contains(searchQuery, ignoreCase = true) ||
+                            it.caption.contains(searchQuery, ignoreCase = true)
+                    }
+                }
+                if (filteredStatuses.isEmpty()) {
+                    addEmptyMessage("No status updates match \"$searchQuery\".")
+                    return@post
+                }
+                for (st in filteredStatuses) {
                     val isMine = st.deviceId == myDeviceId
                     val cached = if (st.mediaType != "text") {
                         StatusHubManager.findCachedStatusMedia(this, st.id, st.fileName) != null
@@ -2258,6 +2243,633 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun buildCherishingBlossomMainUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = WinterNightBackgroundDrawable()
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // 1. Cherishing Blossom Top Brand Header ("SmartComm ✿" + "● Online" pill + "+")
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 16),
+                UiHelpers.dp(this@MainActivity, 16),
+                UiHelpers.dp(this@MainActivity, 16),
+                UiHelpers.dp(this@MainActivity, 8)
+            )
+        }
+        val tvTitle = TextView(this).apply {
+            text = "SmartComm"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val sprig = BlossomSprigView(this, 30, 24).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 30),
+                UiHelpers.dp(this@MainActivity, 24)
+            ).apply { marginStart = UiHelpers.dp(this@MainActivity, 4) }
+        }
+        val headerSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        tvHeaderOnlinePill = TextView(this).apply {
+            text = "● Online"
+            textSize = 11.5f
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 11),
+                UiHelpers.dp(this@MainActivity, 5),
+                UiHelpers.dp(this@MainActivity, 11),
+                UiHelpers.dp(this@MainActivity, 5)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 8) }
+            setOnClickListener {
+                updateHeaderOnlineBadge()
+                Toast.makeText(
+                    this@MainActivity,
+                    if (MediaRelayHelper.isDataAvailable(this@MainActivity)) "Online • Media, Status & SMS ready"
+                    else "Offline • Standard SMS & Calls ready",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        btnQuickAction = TextView(this).apply {
+            text = "+"
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor("#1D2A40"),
+                14,
+                Color.parseColor(ChristmasTheme.BLOSSOM_PINK)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 36),
+                UiHelpers.dp(this@MainActivity, 34)
+            )
+        }
+        headerRow.addView(tvTitle)
+        headerRow.addView(sprig)
+        headerRow.addView(headerSpacer)
+        headerRow.addView(tvHeaderOnlinePill)
+        headerRow.addView(btnQuickAction)
+        root.addView(headerRow)
+
+        // 2. Frosted Dark Search Bar Container (Shown on Calls, Chats, Status, Groups; HIDDEN on Security)
+        searchContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor("#162133"),
+                22,
+                Color.parseColor(ChristmasTheme.CARD_STROKE)
+            )
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 2),
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 2)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                UiHelpers.dp(this@MainActivity, 44)
+            ).apply {
+                setMargins(
+                    UiHelpers.dp(this@MainActivity, 14),
+                    UiHelpers.dp(this@MainActivity, 2),
+                    UiHelpers.dp(this@MainActivity, 14),
+                    UiHelpers.dp(this@MainActivity, 8)
+                )
+            }
+        }
+        val tvSearchIcon = TextView(this).apply {
+            text = "🔍"
+            textSize = 13f
+            alpha = 0.72f
+            setPadding(0, 0, UiHelpers.dp(this@MainActivity, 8), 0)
+        }
+        etSearch = EditText(this).apply {
+            hint = "Search calls & contacts..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#7D8DA6"))
+            textSize = 14f
+            background = null
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        searchContainer.addView(tvSearchIcon)
+        searchContainer.addView(etSearch)
+        root.addView(searchContainer)
+
+        // 3. Top Festive Tab Strip in EXACT Order: CALLS | CHATS | STATUS | GROUPS | SECURITY
+        val topTabStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 2),
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 2)
+            )
+        }
+
+        fun makeTopTabCell(label: String): Pair<TextView, ActiveTabBlossomUnderlineView> {
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                setPadding(0, UiHelpers.dp(this@MainActivity, 4), 0, UiHelpers.dp(this@MainActivity, 2))
+            }
+            val underline = ActiveTabBlossomUnderlineView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(this@MainActivity, 14))
+            }
+            col.addView(tv)
+            col.addView(underline)
+            topTabStrip.addView(col)
+            return Pair(tv, underline)
+        }
+
+        val (tc, icInd) = makeTopTabCell("CALLS")
+        val (tm, imInd) = makeTopTabCell("CHATS")
+        val (ts, isInd) = makeTopTabCell("STATUS")
+        val (tg, igInd) = makeTopTabCell("GROUPS")
+        val (tsec, isecInd) = makeTopTabCell("SECURITY")
+        tabCalls = tc; indCalls = icInd
+        tabMessages = tm; indMessages = imInd
+        tabStatus = ts; indStatus = isInd
+        tabGroups = tg; indGroups = igInd
+        tabSecurity = tsec; indSecurity = isecInd
+        root.addView(topTabStrip)
+
+        // Subtle frosted divider under top tab strip
+        root.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#1E2E46"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(this@MainActivity, 1))
+        })
+
+        // 4. Center Content Area (ScrollView + Contacts Directory + Floating Calls-Only Bar)
+        val contentFrame = android.widget.FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        val mainColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        hsvFilters = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 8),
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 4)
+            )
+            clipToPadding = false
+        }
+        llFilterBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hsvFilters.addView(llFilterBar)
+        mainColumn.addView(hsvFilters)
+
+        hsvFrequent = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 4),
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 6)
+            )
+            clipToPadding = false
+        }
+        llFrequentContacts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hsvFrequent.addView(llFrequentContacts)
+        mainColumn.addView(hsvFrequent)
+
+        svMainContent = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            isVerticalScrollBarEnabled = false
+        }
+        llMainList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 8),
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 82)
+            )
+        }
+        svMainContent.addView(llMainList)
+        mainColumn.addView(svMainContent)
+
+        // Contacts Directory Container (shown for Contacts / Favorites sub-modes in Calls)
+        llContactsDirectoryContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 8),
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 72)
+            )
+        }
+        val dirTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiHelpers.dp(this@MainActivity, 8)
+            }
+        }
+        tvContactsCountHeader = TextView(this).apply {
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnAddNewContactInline = TextView(this).apply {
+            text = "+ New Contact"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor("#1D3354"), 14, Color.parseColor(ChristmasTheme.ICE_CYAN))
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 12),
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 12),
+                UiHelpers.dp(this@MainActivity, 6)
+            )
+        }
+        dirTop.addView(tvContactsCountHeader)
+        dirTop.addView(btnAddNewContactInline)
+        lvContactsDirectory = ListView(this).apply {
+            divider = null
+            dividerHeight = UiHelpers.dp(this@MainActivity, 6)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        llContactsDirectoryContainer.addView(dirTop)
+        llContactsDirectoryContainer.addView(lvContactsDirectory)
+        mainColumn.addView(llContactsDirectoryContainer)
+
+        contentFrame.addView(mainColumn)
+
+        // Floating Bottom Bar (Calls Mode Pill + Dialpad FAB — STRICTLY VISIBLE ON CALLS TAB ONLY!)
+        llFloatingBottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 16),
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 16),
+                UiHelpers.dp(this@MainActivity, 10)
+            )
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+        llCallModePill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor("#152236"),
+                26,
+                Color.parseColor(ChristmasTheme.CARD_STROKE)
+            )
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 4),
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 4)
+            )
+        }
+        fun makeModeIcon(resId: Int): ImageView = ImageView(this).apply {
+            setImageResource(resId)
+            val pad = UiHelpers.dp(this@MainActivity, 9)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 42),
+                UiHelpers.dp(this@MainActivity, 42)
+            )
+        }
+        btnModeHistory = makeModeIcon(android.R.drawable.ic_menu_recent_history)
+        btnModeContacts = makeModeIcon(android.R.drawable.ic_menu_myplaces)
+        btnModeFavorites = makeModeIcon(android.R.drawable.btn_star_big_off)
+        llCallModePill.addView(btnModeHistory)
+        llCallModePill.addView(btnModeContacts)
+        llCallModePill.addView(btnModeFavorites)
+
+        val fabSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        btnDialpadFab = ImageView(this).apply {
+            setImageDrawable(BlossomIconDrawable(this@MainActivity, BlossomIconType.DIALPAD, Color.WHITE))
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor(ChristmasTheme.BLOSSOM_CORAL),
+                20,
+                Color.parseColor("#FBCFE8")
+            )
+            val pad = UiHelpers.dp(this@MainActivity, 12)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 54),
+                UiHelpers.dp(this@MainActivity, 54)
+            )
+        }
+        llFloatingBottomBar.addView(llCallModePill)
+        llFloatingBottomBar.addView(fabSpacer)
+        llFloatingBottomBar.addView(btnDialpadFab)
+        contentFrame.addView(llFloatingBottomBar)
+
+        root.addView(contentFrame)
+
+        // 5. Snow-Capped Bottom Icon Navigation Bar (EXACT Order: Calls | Chats | Status | Groups | Security)
+        val bottomNav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = SnowDriftBottomBarDrawable(this@MainActivity)
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 14),
+                UiHelpers.dp(this@MainActivity, 6),
+                UiHelpers.dp(this@MainActivity, 10)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                UiHelpers.dp(this@MainActivity, 68)
+            )
+        }
+
+        fun makeBottomNavTab(label: String, tabTarget: ActiveTab): Pair<View, TextView> {
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                setOnClickListener { switchTab(tabTarget) }
+            }
+            val icon = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    UiHelpers.dp(this@MainActivity, 26),
+                    UiHelpers.dp(this@MainActivity, 26)
+                )
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setPadding(0, UiHelpers.dp(this@MainActivity, 3), 0, 0)
+            }
+            col.addView(icon)
+            col.addView(tv)
+            bottomNav.addView(col)
+            return Pair(icon, tv)
+        }
+
+        val (ncI, ncL) = makeBottomNavTab("Calls", ActiveTab.CALLS)
+        val (nchI, nchL) = makeBottomNavTab("Chats", ActiveTab.MESSAGES)
+        val (nsI, nsL) = makeBottomNavTab("Status", ActiveTab.STATUS)
+        val (ngI, ngL) = makeBottomNavTab("Groups", ActiveTab.GROUPS)
+        val (nsecI, nsecL) = makeBottomNavTab("Security", ActiveTab.SECURITY)
+        navCallsIcon = ncI; navCallsLabel = ncL
+        navChatsIcon = nchI; navChatsLabel = nchL
+        navStatusIcon = nsI; navStatusLabel = nsL
+        navGroupsIcon = ngI; navGroupsLabel = ngL
+        navSecurityIcon = nsecI; navSecurityLabel = nsecL
+
+        root.addView(bottomNav)
+        setContentView(root)
+        updateHeaderOnlineBadge()
+    }
+
+    private fun addCompactStatusStripToChats() {
+        val online = MediaRelayHelper.isDataAvailable(this)
+        if (!online) return
+
+        // Compact frosted "My Status" card matching 119873.jpg (zero auto-download)
+        val myCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = SnowCapCardDrawable(
+                this@MainActivity,
+                Color.parseColor(ChristmasTheme.CARD_DARK),
+                Color.parseColor(ChristmasTheme.CARD_STROKE),
+                cornerDp = 16f,
+                showSnowCap = false
+            )
+            val p = UiHelpers.dp(this@MainActivity, 12)
+            setPadding(p, p, p, p)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+            setOnClickListener { showPostStatusChooser() }
+        }
+        val plusOrb = TextView(this).apply {
+            text = "+"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor("#1D2C44"),
+                20,
+                Color.parseColor(ChristmasTheme.CARD_STROKE)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 38),
+                UiHelpers.dp(this@MainActivity, 38)
+            ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 12) }
+        }
+        val myMeta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        myMeta.addView(TextView(this).apply {
+            text = "My Status"
+            setTextColor(Color.WHITE)
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        myMeta.addView(TextView(this).apply {
+            text = "Tap to view (Data Saver) • Zero auto-download"
+            setTextColor(Color.parseColor(ChristmasTheme.TEXT_MUTED))
+            textSize = 11f
+        })
+        val openAll = TextView(this).apply {
+            text = "›"
+            textSize = 20f
+            setTextColor(Color.parseColor(ChristmasTheme.BLOSSOM_PINK))
+            setPadding(UiHelpers.dp(this@MainActivity, 8), 0, UiHelpers.dp(this@MainActivity, 4), 0)
+            setOnClickListener { switchTab(ActiveTab.STATUS) }
+        }
+        myCard.addView(plusOrb)
+        myCard.addView(myMeta)
+        myCard.addView(openAll)
+        llMainList.addView(myCard)
+
+        // Horizontal Blossom Status Rings preview (metadata-only fetch, zero auto-download)
+        val hsvRings = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+            visibility = View.GONE
+        }
+        val ringRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hsvRings.addView(ringRow)
+        llMainList.addView(hsvRings)
+
+        val snapGen = renderGeneration.get()
+        bgExecutor.execute {
+            val (ok, statuses) = StatusHubManager.fetchStatusFeedSync(this)
+            if (!ok || statuses.isEmpty()) return@execute
+            mainHandler.post {
+                if (isFinishing || isDestroyed || activeTab != ActiveTab.MESSAGES || renderGeneration.get() != snapGen) return@post
+                ringRow.removeAllViews()
+                for (st in statuses.take(10)) {
+                    val item = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            UiHelpers.dp(this@MainActivity, 68),
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 8) }
+                        setOnClickListener {
+                            val i = Intent(this@MainActivity, StatusViewerActivity::class.java).apply {
+                                putExtra(StatusViewerActivity.EXTRA_ID, st.id)
+                                putExtra(StatusViewerActivity.EXTRA_DEVICE_ID, st.deviceId)
+                                putExtra(StatusViewerActivity.EXTRA_NAME, st.displayName)
+                                putExtra(StatusViewerActivity.EXTRA_TYPE, st.mediaType)
+                                putExtra(StatusViewerActivity.EXTRA_CAPTION, st.caption)
+                                putExtra(StatusViewerActivity.EXTRA_BG, st.bgColor)
+                                putExtra(StatusViewerActivity.EXTRA_URL, st.mediaUrl)
+                                putExtra(StatusViewerActivity.EXTRA_SIZE, st.mediaSizeBytes)
+                                putExtra(StatusViewerActivity.EXTRA_FILENAME, st.fileName)
+                                putExtra(StatusViewerActivity.EXTRA_CREATED, st.createdAtMs)
+                            }
+                            startActivity(i)
+                        }
+                    }
+                    val ring = TextView(this).apply {
+                        text = UiHelpers.initialFor(st.displayName)
+                        setTextColor(Color.WHITE)
+                        textSize = 18f
+                        gravity = Gravity.CENTER
+                        background = BlossomRingDrawable(
+                            this@MainActivity,
+                            UiHelpers.avatarColorFor(st.displayName),
+                            ringWidthDp = 2.6f,
+                            showBlossomBadge = true
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            UiHelpers.dp(this@MainActivity, 54),
+                            UiHelpers.dp(this@MainActivity, 54)
+                        )
+                    }
+                    val lbl = TextView(this).apply {
+                        text = st.displayName.split(" ").firstOrNull() ?: st.displayName
+                        setTextColor(Color.parseColor("#E2E8F0"))
+                        textSize = 11f
+                        isSingleLine = true
+                        gravity = Gravity.CENTER
+                        setPadding(0, UiHelpers.dp(this@MainActivity, 4), 0, 0)
+                    }
+                    item.addView(ring)
+                    item.addView(lbl)
+                    ringRow.addView(item)
+                }
+                hsvRings.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun renderArchivedMessagesInList(archived: List<ChatMessage>, query: String) {
+        val filtered = if (query.isBlank()) {
+            archived
+        } else {
+            archived.filter {
+                it.sender.contains(query, ignoreCase = true) ||
+                    it.body.contains(query, ignoreCase = true) ||
+                    ContactAndCallStore.resolveContactName(this, it.sender).contains(query, ignoreCase = true)
+            }
+        }
+        if (filtered.isEmpty()) {
+            addEmptyMessage("No archived messages yet.\nLong-tap any message inside a chat and select 'Archive Message' to store it here.")
+            return
+        }
+        val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+        for (msg in filtered) {
+            val contactName = ContactAndCallStore.resolveContactName(this, msg.sender)
+            val display = SmsCrypto.resolveForDisplay(this, msg.sender, msg.body)
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = SnowCapCardDrawable(
+                    this@MainActivity,
+                    Color.parseColor(ChristmasTheme.CARD_DARK),
+                    Color.parseColor(ChristmasTheme.CARD_STROKE),
+                    cornerDp = 16f,
+                    showSnowCap = true
+                )
+                val p = UiHelpers.dp(this@MainActivity, 14)
+                setPadding(p, p, p, p)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Archived • $contactName")
+                        .setItems(arrayOf("Restore to Chat", "Delete Permanently")) { _, which ->
+                            if (which == 0) {
+                                MessageStore.unarchiveMessage(this@MainActivity, msg)
+                                Toast.makeText(this@MainActivity, "Restored to $contactName", Toast.LENGTH_SHORT).show()
+                            } else {
+                                MessageStore.deleteArchivedMessage(this@MainActivity, msg.id)
+                                Toast.makeText(this@MainActivity, "Deleted from Archive", Toast.LENGTH_SHORT).show()
+                            }
+                            renderMessagesTab()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = "$contactName  •  ${fmt.format(Date(msg.timestamp))}"
+                setTextColor(Color.parseColor(ChristmasTheme.BLOSSOM_PINK))
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            card.addView(TextView(this).apply {
+                text = formatThreadPreview(display.displayText)
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                setPadding(0, UiHelpers.dp(this@MainActivity, 5), 0, 0)
+            })
+            llMainList.addView(card)
+        }
+    }
+
     private fun addParallelModeBannerIfNeeded() {
         if (dismissedParallelBanner) return
         if (!DeviceSetupGuard.isRunningInParallel(this)) return
@@ -2293,8 +2905,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val tv = TextView(this).apply {
-            val deviceHint = if (DeviceSetupGuard.isXiaomiDevice()) " (Xiaomi / MIUI Fix)" else ""
-            text = "⚠ Parallel mode: ${missing.joinToString(" & ")} not sole default$deviceHint — Tap to fix"
+            text = "⚙ ${missing.joinToString(" & ")} default not active — Tap for Permissions & Modes"
             setTextColor(Color.parseColor("#FDE68A"))
             textSize = 12f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)

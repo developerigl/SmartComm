@@ -30,6 +30,10 @@ class InCallActivity : AppCompatActivity() {
     private lateinit var bannerHeldCall: LinearLayout
     private lateinit var tvHeldCaller: TextView
 
+    private lateinit var headerBanner: CallScreenHeaderBannerView
+    private lateinit var llRingingQuickRow: LinearLayout
+    private lateinit var btnRingSpeaker: LinearLayout
+    private lateinit var btnRingMute: LinearLayout
     private lateinit var tvAvatar: TextView
     private lateinit var tvName: TextView
     private lateinit var tvNumber: TextView
@@ -110,9 +114,19 @@ class InCallActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor(ChristmasTheme.BG_NIGHT))
+            background = WinterNightBackgroundDrawable()
             val hPad = UiHelpers.dp(this@InCallActivity, 20)
             setPadding(hPad, UiHelpers.dp(this@InCallActivity, 32), hPad, UiHelpers.dp(this@InCallActivity, 28))
+        }
+
+        // 0. Cherishing Blossom Snow-Trimmed Top Call Header ("SmartComm • Incoming Call")
+        headerBanner = CallScreenHeaderBannerView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                UiHelpers.dp(this@InCallActivity, 52)
+            ).apply {
+                bottomMargin = UiHelpers.dp(this@InCallActivity, 8)
+            }
         }
 
         // 1. Call Waiting Banner (shown only when a 2nd incoming call arrives)
@@ -444,6 +458,33 @@ class InCallActivity : AppCompatActivity() {
         bottomRow.addView(btnAnswer)
         bottomRow.addView(btnDecline)
 
+        // Circular Frosted Quick Controls Below Incoming Slider (Message / Speaker / Mute)
+        llRingingQuickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = UiHelpers.dp(this@InCallActivity, 10)
+            }
+            visibility = View.GONE
+        }
+        val btnRingMsg = makeCircularCallControl(BlossomIconType.MESSAGE, "Message") {
+            showQuickSmsDeclineDialog()
+        }
+        btnRingSpeaker = makeCircularCallControl(BlossomIconType.SPEAKER, "Speaker") {
+            handleAudioSelectorClick()
+        }
+        btnRingMute = makeCircularCallControl(BlossomIconType.MUTE, "Mute") {
+            SmartInCallService.toggleMute()
+            refreshControlHighlights()
+        }
+        llRingingQuickRow.addView(btnRingMsg)
+        llRingingQuickRow.addView(btnRingSpeaker)
+        llRingingQuickRow.addView(btnRingMute)
+
+        root.addView(headerBanner)
         root.addView(bannerCallWaiting)
         root.addView(bannerHeldCall)
         root.addView(tvAvatar)
@@ -456,6 +497,7 @@ class InCallActivity : AppCompatActivity() {
         root.addView(llActiveControls)
         root.addView(btnQuickSmsDecline)
         root.addView(incomingSlider)
+        root.addView(llRingingQuickRow)
         root.addView(bottomRow)
 
         setContentView(root)
@@ -744,6 +786,46 @@ class InCallActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun makeCircularCallControl(
+        iconType: BlossomIconType,
+        label: String,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            setOnClickListener { onClick() }
+        }
+        val circle = View(this).apply {
+            background = UiHelpers.makeRoundedDrawable(
+                this@InCallActivity,
+                Color.parseColor("#1D2A3F"),
+                26,
+                Color.parseColor("#354C6E")
+            )
+            foreground = BlossomIconDrawable(this@InCallActivity, iconType, Color.parseColor("#E2F1FF"))
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@InCallActivity, 50),
+                UiHelpers.dp(this@InCallActivity, 50)
+            )
+        }
+        val tv = TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = Gravity.CENTER
+            setPadding(0, UiHelpers.dp(this@InCallActivity, 6), 0, 0)
+        }
+        col.addView(circle)
+        col.addView(tv)
+        return col
+    }
+
     private fun makeSmallBannerBtn(label: String, colorHex: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
@@ -924,7 +1006,7 @@ class InCallActivity : AppCompatActivity() {
             tvName.text = "Group Call ($count)"
             tvNumber.text = "Conference Active"
             tvAvatar.text = "👥"
-            tvAvatar.background = UiHelpers.makeCircleDrawable(Color.parseColor("#0F9D58"))
+            tvAvatar.background = BlossomRingDrawable(this, Color.parseColor("#0F9D58"), ringWidthDp = 3.6f, showBlossomBadge = true, doubleBlossom = true)
             if (people.isNotEmpty()) {
                 tvConfParticipants.text = people.joinToString("  •  ") { it.name }
                 tvConfParticipants.visibility = View.VISIBLE
@@ -937,27 +1019,33 @@ class InCallActivity : AppCompatActivity() {
             tvName.text = name
             tvNumber.text = number
             tvAvatar.text = UiHelpers.initialFor(name)
-            tvAvatar.background = UiHelpers.makeCircleDrawable(UiHelpers.avatarColorFor(name))
+            tvAvatar.background = BlossomRingDrawable(this, UiHelpers.avatarColorFor(name), ringWidthDp = 3.6f, showBlossomBadge = true, doubleBlossom = true)
             tvConfParticipants.visibility = View.GONE
         }
 
         val state = SmartInCallService.getCallState(call)
         when (state) {
             Call.STATE_RINGING -> {
-                tvStatus.text = "Incoming Call..."
+                headerBanner.bannerText = "SmartComm • Incoming Call"
+                tvStatus.text = "INCOMING CALL..."
+                tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
                 incomingSlider.visibility = View.VISIBLE
                 incomingSlider.resetSlider()
+                llRingingQuickRow.visibility = View.VISIBLE
                 bottomRow.visibility = View.GONE
                 btnAnswer.visibility = View.GONE
-                btnQuickSmsDecline.visibility = View.VISIBLE
+                btnQuickSmsDecline.visibility = View.GONE
                 llActiveControls.visibility = View.GONE
                 llKeypadPanel.visibility = View.GONE
                 callConnectedAtMs = 0L
                 timerHandler.removeCallbacks(timerRunnable)
             }
             Call.STATE_DIALING, Call.STATE_CONNECTING -> {
-                tvStatus.text = "Calling..."
+                headerBanner.bannerText = "SmartComm • Calling"
+                tvStatus.text = "CALLING..."
+                tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
                 incomingSlider.visibility = View.GONE
+                llRingingQuickRow.visibility = View.GONE
                 bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnDecline.text = "End Call"
@@ -965,7 +1053,10 @@ class InCallActivity : AppCompatActivity() {
                 llActiveControls.visibility = View.VISIBLE
             }
             Call.STATE_ACTIVE -> {
+                headerBanner.bannerText = "SmartComm • Ongoing Call"
+                tvStatus.setTextColor(Color.parseColor("#6EE7B7"))
                 incomingSlider.visibility = View.GONE
+                llRingingQuickRow.visibility = View.GONE
                 bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnDecline.text = "End Call"
@@ -981,6 +1072,7 @@ class InCallActivity : AppCompatActivity() {
             Call.STATE_HOLDING -> {
                 tvStatus.text = "On Hold"
                 incomingSlider.visibility = View.GONE
+                llRingingQuickRow.visibility = View.GONE
                 bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnDecline.text = "End Call"
@@ -995,6 +1087,7 @@ class InCallActivity : AppCompatActivity() {
             }
             else -> {
                 incomingSlider.visibility = View.GONE
+                llRingingQuickRow.visibility = View.GONE
                 bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnQuickSmsDecline.visibility = View.GONE

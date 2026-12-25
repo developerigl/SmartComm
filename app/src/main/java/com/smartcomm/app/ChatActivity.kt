@@ -209,6 +209,7 @@ class ChatActivity : AppCompatActivity() {
         SecurityVault.applyScreenProtection(this)
         if (TamperDefenseGuard.enforceOrShowLockScreen(this)) return
         setContentView(R.layout.activity_chat)
+        findViewById<View>(android.R.id.content)?.background = WinterNightBackgroundDrawable()
         ChristmasTheme.attachGentleSnowfall(this)
 
         chatFontSizeSp = getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
@@ -1171,12 +1172,16 @@ class ChatActivity : AppCompatActivity() {
             val bubble = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 val bgColor = when {
-                    display.isEncrypted && display.decryptedOk && !msg.isIncoming -> Color.parseColor("#0D4A36")
-                    display.isEncrypted && display.decryptedOk && msg.isIncoming -> Color.parseColor("#132A24")
-                    msg.isIncoming -> Color.parseColor("#1A1F29")
-                    else -> Color.parseColor("#1546A6")
+                    display.isEncrypted && display.decryptedOk && !msg.isIncoming -> Color.parseColor("#0E4435")
+                    display.isEncrypted && display.decryptedOk && msg.isIncoming -> Color.parseColor("#132C28")
+                    msg.isIncoming -> Color.parseColor(ChristmasTheme.CARD_DARK)
+                    else -> Color.parseColor("#1A3A6A")
                 }
-                val stroke = if (display.isEncrypted) Color.parseColor("#0F9D58") else null
+                val stroke = when {
+                    display.isEncrypted -> Color.parseColor(ChristmasTheme.HOLLY_EMERALD)
+                    !msg.isIncoming -> Color.parseColor("#3B6EB5")
+                    else -> Color.parseColor(ChristmasTheme.CARD_STROKE)
+                }
                 background = UiHelpers.makeRoundedDrawable(this@ChatActivity, bgColor, 18, stroke)
                 setPadding(hPad, vPad, hPad, vPad)
                 layoutParams = LinearLayout.LayoutParams(
@@ -1444,9 +1449,65 @@ class ChatActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showForwardMessageDialog(forwardPayload: String) {
+        val contacts = ContactAndCallStore.getAllContacts(this).take(60)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = UiHelpers.dp(this@ChatActivity, 16)
+            setPadding(p, p, p, UiHelpers.dp(this@ChatActivity, 6))
+        }
+        val etNumber = EditText(this).apply {
+            hint = "Enter phone number (or pick a contact below)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            background = UiHelpers.makeRoundedDrawable(this@ChatActivity, Color.parseColor(ChristmasTheme.CARD_DARK), 12, Color.parseColor(ChristmasTheme.CARD_STROKE))
+            val ep = UiHelpers.dp(this@ChatActivity, 12)
+            setPadding(ep, ep, ep, ep)
+        }
+        layout.addView(etNumber)
+
+        val dialogBuilder = AlertDialog.Builder(this)
+            .setTitle("Forward Message")
+            .setView(layout)
+            .setPositiveButton("Forward") { _, _ ->
+                val target = etNumber.text.toString().trim()
+                if (target.isBlank()) {
+                    Toast.makeText(this, "Enter a phone number first", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val subId = if (activeChatSubId > 0) activeChatSubId else SimManager.getSelectedSmsSubId(this)
+                SmartRouter.sendMessage(this, target, forwardPayload, null, null, null, subId)
+                Toast.makeText(this, "Message forwarded to $target", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+
+        if (contacts.isNotEmpty()) {
+            dialogBuilder.setNeutralButton("Pick Contact") { _, _ ->
+                val labels = contacts.map { "${it.name} (${it.number})" }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle("Select Contact to Forward")
+                    .setItems(labels) { _, idx ->
+                        val picked = contacts[idx]
+                        val subId = if (activeChatSubId > 0) activeChatSubId else SimManager.getSelectedSmsSubId(this)
+                        SmartRouter.sendMessage(this, picked.number, forwardPayload, null, null, null, subId)
+                        Toast.makeText(this, "Forwarded to ${picked.name}", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        dialogBuilder.show()
+    }
+
     private fun showMessageActions(msg: ChatMessage, display: SmsDisplayResult) {
         val media = if (display.decryptedOk) MediaRelayHelper.parsePayload(display.displayText) else null
-        val options = mutableListOf("Quote & Reply", "Copy Message", "Delete Message")
+        val options = mutableListOf(
+            "Quote & Reply",
+            "Forward Message",
+            "Copy Message",
+            "Delete Message",
+            "Archive Message"
+        )
         if (kotlin.math.abs(chatFontSizeSp - 15f) > 2f) {
             options.add("Reset Text Size (Normal)")
         }
@@ -1457,7 +1518,7 @@ class ChatActivity : AppCompatActivity() {
             options.add(0, "Retry Sending Now")
         }
         val title = if (msg.isIncoming) {
-            if (display.isEncrypted) "🔒 Encrypted Message" else "Received Message"
+            if (display.isEncrypted) "🔒 Encrypted Message" else "Message Options"
         } else {
             "Status: ${UiHelpers.statusLabel(msg.status)}"
         }
@@ -1489,11 +1550,21 @@ class ChatActivity : AppCompatActivity() {
                         tvQuotedPreview.text = "Quoting: \"${quoteTarget.take(55)}\" (Tap to cancel)"
                         tvQuotedPreview.visibility = View.VISIBLE
                     }
+                    "Forward Message" -> {
+                        val payload = if (display.decryptedOk) display.displayText else msg.body
+                        showForwardMessageDialog(payload)
+                    }
                     "Copy Message" -> {
                         val copyText = media?.caption?.ifBlank { media.fileName } ?: display.displayText
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("SmartComm Message", copyText))
                         Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+                    }
+                    "Delete Message" -> confirmDeleteMessage(msg)
+                    "Archive Message" -> {
+                        MessageStore.archiveMessage(this, msg)
+                        Toast.makeText(this, "Message archived (view in Chats -> Archived)", Toast.LENGTH_SHORT).show()
+                        renderMessages()
                     }
                     "Reset Text Size (Normal)" -> {
                         chatFontSizeSp = 15f
@@ -1502,7 +1573,6 @@ class ChatActivity : AppCompatActivity() {
                         applyLiveFontScale()
                         Toast.makeText(this, "Text size reset to normal", Toast.LENGTH_SHORT).show()
                     }
-                    "Delete Message" -> confirmDeleteMessage(msg)
                 }
             }
             .show()

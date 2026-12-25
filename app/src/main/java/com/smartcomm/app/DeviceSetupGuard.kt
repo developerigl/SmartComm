@@ -16,7 +16,6 @@ import android.telecom.TelecomManager
 import android.widget.Toast
 
 object DeviceSetupGuard {
-    private const val PKG_GOOGLE_MESSAGES = "com.google.android.apps.messaging"
     private const val PKG_GOOGLE_DRIVE = "com.google.android.apps.docs"
 
     fun isDefaultSmsApp(context: Context): Boolean {
@@ -48,6 +47,19 @@ object DeviceSetupGuard {
         }
     }
 
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val nm = context.getSystemService(NotificationManager::class.java)
+                nm?.canUseFullScreenIntent() == true
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun isBatteryUnrestricted(context: Context): Boolean {
         return try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -64,6 +76,21 @@ object DeviceSetupGuard {
             b.contains("xiaomi") || b.contains("redmi") || b.contains("poco")
     }
 
+    fun isSamsungDevice(): Boolean {
+        val m = Build.MANUFACTURER.orEmpty().lowercase()
+        return m.contains("samsung")
+    }
+
+    fun isOppoFamilyDevice(): Boolean {
+        val m = Build.MANUFACTURER.orEmpty().lowercase()
+        return m.contains("oppo") || m.contains("realme") || m.contains("oneplus")
+    }
+
+    fun isHuaweiDevice(): Boolean {
+        val m = Build.MANUFACTURER.orEmpty().lowercase()
+        return m.contains("huawei") || m.contains("honor")
+    }
+
     fun isPackageInstalled(context: Context, pkg: String): Boolean {
         return try {
             context.packageManager.getPackageInfo(pkg, 0)
@@ -73,14 +100,14 @@ object DeviceSetupGuard {
         }
     }
 
-    fun isGoogleMessagesInstalled(context: Context): Boolean =
-        isPackageInstalled(context, PKG_GOOGLE_MESSAGES)
-
     fun isGoogleDriveInstalled(context: Context): Boolean =
         isPackageInstalled(context, PKG_GOOGLE_DRIVE)
 
     fun isRunningInParallel(context: Context): Boolean =
         !isDefaultSmsApp(context) || !isDefaultDialerApp(context)
+
+    fun allCoreModesActive(context: Context): Boolean =
+        isDefaultDialerApp(context) && isDefaultSmsApp(context) && canUseFullScreenIntent(context)
 
     fun openSystemDefaultApps(activity: Activity) {
         val intents = listOf(
@@ -93,83 +120,12 @@ object DeviceSetupGuard {
                 activity.startActivity(i)
                 Toast.makeText(
                     activity,
-                    "Set Dial (Phone) and Messaging (SMS) directly to SmartComm",
+                    "Set Phone (Dial) and SMS (Messaging) directly to SmartComm",
                     Toast.LENGTH_LONG
                 ).show()
                 return
             } catch (_: Exception) {
             }
-        }
-    }
-
-    fun openXiaomiAutostart(activity: Activity) {
-        val candidates = listOf(
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                )
-            ),
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.autostart.AutoStartDetailManagementActivity"
-                )
-            )
-        )
-        for (i in candidates) {
-            try {
-                activity.startActivity(i)
-                Toast.makeText(
-                    activity,
-                    "Find SmartComm and turn Background Autostart ON",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
-            } catch (_: Exception) {
-            }
-        }
-        openAppDetails(activity, "Enable Autostart inside SmartComm App Info")
-    }
-
-    fun openXiaomiOtherPermissions(activity: Activity) {
-        val candidates = listOf(
-            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-                setClassName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
-                )
-                putExtra("extra_pkgname", activity.packageName)
-            },
-            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-                putExtra("extra_pkgname", activity.packageName)
-            }
-        )
-        for (i in candidates) {
-            try {
-                activity.startActivity(i)
-                Toast.makeText(
-                    activity,
-                    "Set 'Show on Lock screen' and 'Display pop-up windows while running in background' to Always Allow",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
-            } catch (_: Exception) {
-            }
-        }
-        openAppDetails(activity, "Open Other permissions and allow Lock screen & Background pop-ups")
-    }
-
-    fun canUseFullScreenIntent(context: Context): Boolean {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val nm = context.getSystemService(NotificationManager::class.java)
-                nm?.canUseFullScreenIntent() == true
-            } else {
-                true
-            }
-        } catch (_: Exception) {
-            true
         }
     }
 
@@ -183,65 +139,88 @@ object DeviceSetupGuard {
                 activity.startActivity(i)
                 Toast.makeText(
                     activity,
-                    "Turn ON full-screen notifications so calls wake your locked screen",
+                    "Allow full-screen notifications so calls wake your locked screen",
                     Toast.LENGTH_LONG
                 ).show()
                 return
             } catch (_: Exception) {
             }
         }
-        openAppDetails(activity, "Open Notifications -> allow Lock screen & Full-screen alerts")
-    }
-
-    fun requestIgnoreBatteryOptimizations(activity: Activity) {
-        if (isBatteryUnrestricted(activity)) {
-            Toast.makeText(activity, "Battery is already set to Unrestricted / No restrictions", Toast.LENGTH_SHORT).show()
-            return
-        }
-        openAppDetails(activity, "Tap Battery -> choose Unrestricted / No restrictions if needed for background jobs")
-    }
-
-    fun openGoogleMessagesToDisableRcs(activity: Activity) {
-        try {
-            val launch = activity.packageManager.getLaunchIntentForPackage(PKG_GOOGLE_MESSAGES)
-            if (launch != null) {
-                activity.startActivity(launch)
-                Toast.makeText(
-                    activity,
-                    "Tap your profile icon -> Messages settings -> RCS chats -> Turn OFF",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
-            }
-        } catch (_: Exception) {
-        }
-        Toast.makeText(activity, "Google Messages is not installed on this phone", Toast.LENGTH_SHORT).show()
-    }
-
-    fun openGoogleMessagesNotifications(activity: Activity) {
         try {
             val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, PKG_GOOGLE_MESSAGES)
+                putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
             }
             activity.startActivity(i)
-            Toast.makeText(
-                activity,
-                "Turn OFF 'Show notifications' so Google Messages never duplicates SmartComm alerts",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(activity, "Allow Lock-screen & Full-screen call notifications", Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
-            try {
-                val info = Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:$PKG_GOOGLE_MESSAGES")
-                )
-                activity.startActivity(info)
-            } catch (_: Exception) {
-            }
+            openAppDetails(activity, "Open Notifications -> allow Lock screen & Full-screen alerts")
         }
     }
 
-    fun openAppDetails(activity: Activity, hint: String = "Check SmartComm permissions and Allow restricted settings if needed") {
+    // Automatically adapts to Xiaomi/MIUI, Samsung, Oppo/Realme/OnePlus, Huawei, or Stock Android
+    fun openAdaptiveAutostart(activity: Activity) {
+        val candidates = mutableListOf<Intent>()
+        if (isXiaomiDevice()) {
+            candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
+            candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartDetailManagementActivity")))
+        } else if (isOppoFamilyDevice()) {
+            candidates.add(Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")))
+            candidates.add(Intent().setComponent(ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity")))
+        } else if (isHuaweiDevice()) {
+            candidates.add(Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")))
+        } else if (isSamsungDevice()) {
+            candidates.add(Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")))
+        }
+
+        for (i in candidates) {
+            try {
+                activity.startActivity(i)
+                Toast.makeText(activity, "Allow SmartComm background Autostart / Unrestricted running", Toast.LENGTH_LONG).show()
+                return
+            } catch (_: Exception) {
+            }
+        }
+        openAppDetails(activity, "Open Battery / Autostart and allow SmartComm background activity")
+    }
+
+    // Automatically adapts lock screen & background pop-up settings to the phone brand
+    fun openAdaptiveLockAndPopups(activity: Activity) {
+        if (isXiaomiDevice()) {
+            val miuiIntents = listOf(
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                    putExtra("extra_pkgname", activity.packageName)
+                },
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    putExtra("extra_pkgname", activity.packageName)
+                }
+            )
+            for (i in miuiIntents) {
+                try {
+                    activity.startActivity(i)
+                    Toast.makeText(
+                        activity,
+                        "Set 'Show on Lock screen' and 'Display pop-up windows while running in background' to Always Allow",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                } catch (_: Exception) {
+                }
+            }
+        }
+        try {
+            val overlay = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${activity.packageName}")
+            )
+            activity.startActivity(overlay)
+            Toast.makeText(activity, "Allow SmartComm to appear on top / background pop-ups", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            openAppDetails(activity, "Allow Lock-screen & Background pop-up permissions")
+        }
+    }
+
+    fun openAppDetails(activity: Activity, hint: String = "Check SmartComm permissions in App Info") {
         try {
             val i = Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -253,71 +232,61 @@ object DeviceSetupGuard {
         }
     }
 
-    fun showFixParallelModeDialog(
+    private fun showSystemPermissionsSubDialog(activity: Activity) {
+        val brand = Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }.ifBlank { "Device" }
+        val options = arrayOf(
+            "⚡ Enable Autostart ($brand)",
+            "🔓 Enable Lock Screen & Background Pop-ups",
+            "⚙ Default App Settings"
+        )
+        AlertDialog.Builder(activity)
+            .setTitle("System Permissions ($brand)")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> openAdaptiveAutostart(activity)
+                    1 -> openAdaptiveLockAndPopups(activity)
+                    2 -> openSystemDefaultApps(activity)
+                }
+            }
+            .setNegativeButton("Back", null)
+            .show()
+    }
+
+    // Clean, concise 4-item Permissions & Modes dialog
+    fun showPermissionsAndModesDialog(
         activity: Activity,
         onRequestSmsRole: () -> Unit,
         onRequestDialerRole: () -> Unit
     ) {
-        val smsOk = isDefaultSmsApp(activity)
         val phoneOk = isDefaultDialerApp(activity)
-        val batteryOk = isBatteryUnrestricted(activity)
-        val isXiaomi = isXiaomiDevice()
-        val hasGMsg = isGoogleMessagesInstalled(activity)
-
-        val labels = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-
-        labels.add("${if (phoneOk) "✓" else "✗"} Default Phone App (${if (phoneOk) "Active" else "Tap to Set"})")
-        actions.add {
-            if (phoneOk && isXiaomi) openSystemDefaultApps(activity) else onRequestDialerRole()
-        }
-
-        labels.add("${if (smsOk) "✓" else "✗"} Default SMS App (${if (smsOk) "Active" else "Tap to Set"})")
-        actions.add {
-            if (smsOk && isXiaomi) openSystemDefaultApps(activity) else onRequestSmsRole()
-        }
-
+        val smsOk = isDefaultSmsApp(activity)
         val fsiOk = canUseFullScreenIntent(activity)
-        labels.add("${if (fsiOk) "✓" else "✗"} Lock-Screen Incoming Calls (${if (fsiOk) "Allowed" else "Tap to Allow"})")
-        actions.add { openFullScreenIntentSettings(activity) }
 
-        labels.add("${if (batteryOk) "✓" else "○"} Battery Settings (${if (batteryOk) "Unrestricted" else "Standard / Tap to Check"})")
-        actions.add { requestIgnoreBatteryOptimizations(activity) }
-
-        if (isXiaomi) {
-            labels.add("⚙ Xiaomi MIUI: Enable Autostart")
-            actions.add { openXiaomiAutostart(activity) }
-
-            labels.add("⚙ Xiaomi MIUI: Lock Screen & Background Pop-ups")
-            actions.add { openXiaomiOtherPermissions(activity) }
-        }
-
-        labels.add("⚙ Open System Default Apps Settings (MIUI Fix)")
-        actions.add { openSystemDefaultApps(activity) }
-
-        if (hasGMsg) {
-            labels.add("💬 Open Google Messages (Turn OFF RCS Chats)")
-            actions.add { openGoogleMessagesToDisableRcs(activity) }
-
-            labels.add("🔕 Silence Google Messages Duplicate Alerts")
-            actions.add { openGoogleMessagesNotifications(activity) }
-        }
-
-        labels.add("🔒 Open SmartComm App Info (Android 15+ Restricted Settings)")
-        actions.add { openAppDetails(activity) }
-
-        val title = if (isXiaomi) {
-            "Fix Parallel Mode (Xiaomi / MIUI Setup)"
-        } else {
-            "Fix Parallel Mode & Default App Setup"
-        }
+        val labels = arrayOf(
+            "${if (phoneOk) "✓" else "✗"} Default Phone App (${if (phoneOk) "Active" else "Tap to Activate"})",
+            "${if (smsOk) "✓" else "✗"} Default SMS App (${if (smsOk) "Active" else "Tap to Activate"})",
+            "${if (fsiOk) "✓" else "✗"} Lock-Screen Incoming Calls (${if (fsiOk) "Allowed" else "Tap to Allow"})",
+            "⚙ System Permissions (Autostart, Pop-ups & Default Apps)"
+        )
 
         AlertDialog.Builder(activity)
-            .setTitle(title)
-            .setItems(labels.toTypedArray()) { _, which ->
-                actions[which].invoke()
+            .setTitle("Permissions & Modes")
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> if (phoneOk) openSystemDefaultApps(activity) else onRequestDialerRole()
+                    1 -> if (smsOk) openSystemDefaultApps(activity) else onRequestSmsRole()
+                    2 -> openFullScreenIntentSettings(activity)
+                    3 -> showSystemPermissionsSubDialog(activity)
+                }
             }
             .setNegativeButton("Close", null)
             .show()
     }
+
+    // Backwards-compatible alias
+    fun showFixParallelModeDialog(
+        activity: Activity,
+        onRequestSmsRole: () -> Unit,
+        onRequestDialerRole: () -> Unit
+    ) = showPermissionsAndModesDialog(activity, onRequestSmsRole, onRequestDialerRole)
 }

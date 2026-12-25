@@ -48,41 +48,26 @@ class FuturisticCallSliderView(
     private val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val trackBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dpF(1.6f)
-    }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dpF(2.4f)
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
         strokeWidth = dpF(1.8f)
     }
-    private val ringTargetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val snowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dpF(2.2f)
+        strokeWidth = dpF(2.0f)
+        strokeCap = Paint.Cap.ROUND
     }
     private val coreFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val coreStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dpF(2.2f)
     }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
     private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-    }
-    private val phoneIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeWidth = dpF(2.8f)
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
     }
 
     init {
@@ -118,7 +103,7 @@ class FuturisticCallSliderView(
             interpolator = LinearInterpolator()
             addUpdateListener { anim ->
                 pulsePhase = anim.animatedValue as Float
-                orbitAngle = (orbitAngle + 2.4f) % 360f
+                orbitAngle = (orbitAngle + 2.2f) % 360f
                 invalidate()
             }
             start()
@@ -126,16 +111,15 @@ class FuturisticCallSliderView(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desiredH = dpF(132f).toInt()
+        val desiredH = dpF(138f).toInt()
         val w = MeasureSpec.getSize(widthMeasureSpec)
         setMeasuredDimension(w, resolveSize(desiredH, heightMeasureSpec))
     }
 
     private fun maxTravelPx(): Float {
-        val trackH = dpF(80f)
-        val orbRadius = trackH * 0.42f
-        val margin = dpF(12f)
-        return ((width / 2f) - margin - orbRadius).coerceAtLeast(dpF(48f))
+        val orbRadius = dpF(34f)
+        val margin = dpF(14f)
+        return ((width / 2f) - margin - orbRadius).coerceAtLeast(dpF(50f))
     }
 
     private fun triggerHaptic(ms: Long, amp: Int) {
@@ -160,16 +144,16 @@ class FuturisticCallSliderView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (actionCommitted) return true
         val cx = width / 2f
-        val cy = height * 0.46f
-        val orbRadius = dpF(36f)
+        val cy = height * 0.48f
+        val orbRadius = dpF(38f)
         val travel = maxTravelPx()
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                // Anti-pocket guard: touch MUST start directly on the central core orb
+                // Anti-pocket guard: gesture ONLY starts if thumb touches the central glowing core orb
                 val dx = event.x - (cx + dragFraction * travel)
                 val dy = event.y - cy
-                if (dx * dx + dy * dy <= (orbRadius * 1.45f) * (orbRadius * 1.45f)) {
+                if (dx * dx + dy * dy <= (orbRadius * 1.40f) * (orbRadius * 1.40f)) {
                     snapAnimator?.cancel()
                     isDragging = true
                     lockHapticFired = false
@@ -238,197 +222,155 @@ class FuturisticCallSliderView(
         if (width <= 0 || height <= 0) return
 
         val cx = width / 2f
-        val cy = height * 0.46f
-        val trackH = dpF(80f)
+        val cy = height * 0.48f
+        val trackH = dpF(68f)
         val halfH = trackH / 2f
-        val margin = dpF(8f)
+        val margin = dpF(12f)
         val travel = maxTravelPx()
         val orbX = cx + dragFraction * travel
-        val orbR = dpF(33f)
+        val orbR = dpF(30f)
 
         val rightBias = dragFraction.coerceAtLeast(0f)
         val leftBias = (-dragFraction).coerceAtLeast(0f)
 
+        // 1. Frosted Dark Christmas Capsule Track (Deep Crimson-Coral Left -> Midnight -> Emerald-Cyan Right)
         trackRect.set(margin, cy - halfH, width - margin, cy + halfH)
         trackBgPaint.shader = LinearGradient(
             trackRect.left, cy, trackRect.right, cy,
             intArrayOf(
-                Color.argb((175 + 65 * leftBias).toInt(), 58, 12, 24),
-                Color.argb(230, 12, 18, 28),
-                Color.argb((175 + 65 * rightBias).toInt(), 8, 52, 42)
+                Color.argb((215 + 40 * leftBias).toInt(), 92, 24, 42),
+                Color.argb(235, 16, 25, 40),
+                Color.argb((215 + 40 * rightBias).toInt(), 12, 82, 74)
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(trackRect, halfH, halfH, trackBgPaint)
 
+        // Luminous Rim Border
         trackBorderPaint.shader = LinearGradient(
             trackRect.left, cy, trackRect.right, cy,
             intArrayOf(
-                Color.argb((110 + 145 * leftBias).toInt(), 255, 59, 92),
-                Color.argb(135, 244, 143, 177),
-                Color.argb((110 + 145 * rightBias).toInt(), 16, 232, 162)
+                Color.argb((150 + 105 * leftBias).toInt(), 251, 113, 133),
+                Color.argb(120, 186, 230, 253),
+                Color.argb((150 + 105 * rightBias).toInt(), 45, 212, 191)
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(trackRect, halfH, halfH, trackBorderPaint)
 
+        // 2. Crisp Frosted White Snow Caps Perched on Left & Right Top Edges of Capsule
+        snowPaint.color = Color.argb(225, 240, 249, 255)
+        val leftSnow = Path().apply {
+            moveTo(margin + dpF(26f), cy - halfH + dpF(1f))
+            quadTo(margin + dpF(58f), cy - halfH - dpF(7f), margin + dpF(88f), cy - halfH + dpF(1f))
+            quadTo(margin + dpF(62f), cy - halfH + dpF(7f), margin + dpF(26f), cy - halfH + dpF(1f))
+        }
+        canvas.drawPath(leftSnow, snowPaint)
+
+        val rightSnow = Path().apply {
+            moveTo(width - margin - dpF(92f), cy - halfH + dpF(1f))
+            quadTo(width - margin - dpF(56f), cy - halfH - dpF(7f), width - margin - dpF(24f), cy - halfH + dpF(1f))
+            quadTo(width - margin - dpF(56f), cy - halfH + dpF(7f), width - margin - dpF(92f), cy - halfH + dpF(1f))
+        }
+        canvas.drawPath(rightSnow, snowPaint)
+
+        // 3. Active Energy Beam when sliding
         if (abs(dragFraction) > 0.03f) {
-            val beamColor = if (dragFraction > 0f) Color.rgb(16, 232, 162) else Color.rgb(255, 59, 92)
-            val beamAlpha = (50 + 150 * abs(dragFraction)).toInt().coerceIn(0, 220)
+            val beamColor = if (dragFraction > 0f) Color.rgb(45, 212, 191) else Color.rgb(251, 113, 133)
+            val beamAlpha = (60 + 145 * abs(dragFraction)).toInt().coerceIn(0, 220)
             glowPaint.shader = LinearGradient(
                 cx, cy, orbX, cy,
-                Color.argb(15, Color.red(beamColor), Color.green(beamColor), Color.blue(beamColor)),
+                Color.argb(20, Color.red(beamColor), Color.green(beamColor), Color.blue(beamColor)),
                 Color.argb(beamAlpha, Color.red(beamColor), Color.green(beamColor), Color.blue(beamColor)),
                 Shader.TileMode.CLAMP
             )
             val leftBeam = min(cx, orbX)
             val rightBeam = if (cx > orbX) cx else orbX
             canvas.drawRoundRect(
-                leftBeam,
-                cy - dpF(16f),
-                rightBeam,
-                cy + dpF(16f),
-                dpF(16f),
-                dpF(16f),
-                glowPaint
+                leftBeam, cy - dpF(14f), rightBeam, cy + dpF(14f),
+                dpF(14f), dpF(14f), glowPaint
             )
             glowPaint.shader = null
         }
 
-        val leftTargetX = cx - travel
-        val rightTargetX = cx + travel
-        val targetR = dpF(25f)
+        // 4. Crisp "<< DECLINE" (left) and "ANSWER >>" (right) Labels Inside Capsule
+        labelPaint.textSize = dpF(12.5f)
+        val leftLabelX = margin + (cx - margin - orbR) * 0.48f
+        val rightLabelX = width - margin - (cx - margin - orbR) * 0.48f
 
-        ringTargetPaint.color = Color.argb((120 + 135 * leftBias).toInt(), 255, 65, 95)
-        ringTargetPaint.strokeWidth = dpF(2f + 1.8f * leftBias)
-        canvas.drawCircle(leftTargetX, cy, targetR + dpF(4f * leftBias), ringTargetPaint)
-        textPaint.textSize = dpF(11f)
-        textPaint.color = Color.argb((170 + 85 * leftBias).toInt(), 255, 130, 150)
-        canvas.drawText("✕", leftTargetX, cy + dpF(4f), textPaint)
+        val declineAlpha = ((1f - rightBias * 0.85f) * 235f).toInt().coerceIn(30, 255)
+        labelPaint.color = Color.argb(declineAlpha, 255, 195, 205)
+        canvas.drawText("<< DECLINE", leftLabelX, cy + dpF(4.5f), labelPaint)
 
-        ringTargetPaint.color = Color.argb((120 + 135 * rightBias).toInt(), 16, 235, 165)
-        ringTargetPaint.strokeWidth = dpF(2f + 1.8f * rightBias)
-        canvas.drawCircle(rightTargetX, cy, targetR + dpF(4f * rightBias), ringTargetPaint)
-        textPaint.textSize = dpF(12f)
-        textPaint.color = Color.argb((170 + 85 * rightBias).toInt(), 110, 255, 205)
-        canvas.drawText("✓", rightTargetX, cy + dpF(4.5f), textPaint)
+        val answerAlpha = ((1f - leftBias * 0.85f) * 235f).toInt().coerceIn(30, 255)
+        labelPaint.color = Color.argb(answerAlpha, 167, 243, 208)
+        canvas.drawText("ANSWER >>", rightLabelX, cy + dpF(4.5f), labelPaint)
 
-        val chevronCount = 3
-        val span = (travel - orbR - targetR).coerceAtLeast(dpF(20f))
-        for (i in 0 until chevronCount) {
-            val wave = ((pulsePhase * 3f + i * 0.33f) % 1f)
-            val alphaWave = (sin(wave * Math.PI).toFloat() * 190f).toInt().coerceIn(28, 210)
-            val frac = (i + 1f) / (chevronCount + 1f)
+        // 5. Delicate Holly & Blossom Sprigs at Bottom-Left & Top-Right Corners of Capsule (matching mockup)
+        ChristmasTheme.drawBlossomFlower(canvas, margin + dpF(18f), cy + halfH - dpF(4f), dpF(8f), withHolly = true)
+        ChristmasTheme.drawBlossomFlower(canvas, width - margin - dpF(18f), cy - halfH + dpF(4f), dpF(8f), withHolly = true)
 
-            val rx = cx + orbR * 0.9f + span * frac
-            if (rx > orbX + orbR * 0.7f) {
-                chevronPaint.color = Color.argb(
-                    (alphaWave * (1f - leftBias * 0.8f)).toInt(),
-                    20, 235, 170
-                )
-                drawChevron(canvas, rx, cy, dpF(6.5f), pointingRight = true)
-            }
-
-            val lx = cx - orbR * 0.9f - span * frac
-            if (lx < orbX - orbR * 0.7f) {
-                chevronPaint.color = Color.argb(
-                    (alphaWave * (1f - rightBias * 0.8f)).toInt(),
-                    255, 70, 105
-                )
-                drawChevron(canvas, lx, cy, dpF(6.5f), pointingRight = false)
-            }
-        }
-
-        if (!isDragging && !actionCommitted) {
-            val rippleR = orbR + dpF(24f) * pulsePhase
-            val rippleA = ((1f - pulsePhase) * 115f).toInt().coerceIn(0, 120)
-            orbitPaint.pathEffect = null
-            orbitPaint.color = Color.argb(rippleA, 56, 189, 248)
-            canvas.drawCircle(orbX, cy, rippleR, orbitPaint)
-        }
-
-        val accentColor = when {
-            rightBias > 0.15f -> Color.rgb(16, 235, 165)
-            leftBias > 0.15f -> Color.rgb(255, 59, 92)
-            else -> Color.rgb(244, 143, 177)
-        }
+        // 6. Dual Neon Cyan-and-Coral Rotating Orbital Arcs Around Core Orb
+        val orbitR = orbR + dpF(8f)
+        val orbitRect = RectF(orbX - orbitR, cy - orbitR, orbX + orbitR, cy + orbitR)
 
         canvas.save()
         canvas.rotate(orbitAngle, orbX, cy)
-        orbitPaint.color = Color.argb(190, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
-        orbitPaint.pathEffect = DashPathEffect(floatArrayOf(dpF(10f), dpF(7f)), 0f)
-        canvas.drawCircle(orbX, cy, orbR + dpF(5f), orbitPaint)
-        canvas.restore()
-
-        canvas.save()
-        canvas.rotate(-orbitAngle * 1.4f, orbX, cy)
-        orbitPaint.color = Color.argb(120, 255, 255, 255)
-        orbitPaint.pathEffect = DashPathEffect(floatArrayOf(dpF(5f), dpF(11f)), 0f)
-        canvas.drawCircle(orbX, cy, orbR - dpF(5f), orbitPaint)
-        canvas.restore()
         orbitPaint.pathEffect = null
+        orbitPaint.color = Color.argb(215, 56, 189, 248) // Ice Cyan Arc
+        canvas.drawArc(orbitRect, -40f, 130f, false, orbitPaint)
+        orbitPaint.color = Color.argb(215, 251, 113, 133) // Blossom Coral Arc
+        canvas.drawArc(orbitRect, 140f, 130f, false, orbitPaint)
+        canvas.restore()
 
+        // Outer subtle radar ripple when idle
+        if (!isDragging && !actionCommitted) {
+            val rippleR = orbR + dpF(22f) * pulsePhase
+            val rippleA = ((1f - pulsePhase) * 95f).toInt().coerceIn(0, 100)
+            orbitPaint.pathEffect = DashPathEffect(floatArrayOf(dpF(6f), dpF(6f)), 0f)
+            orbitPaint.color = Color.argb(rippleA, 249, 168, 212)
+            canvas.drawCircle(orbX, cy, rippleR, orbitPaint)
+            orbitPaint.pathEffect = null
+        }
+
+        // 7. Translucent Cyan-to-Coral Frosted Glass Core Orb
         coreFillPaint.shader = RadialGradient(
-            orbX - dpF(6f), cy - dpF(6f), orbR * 1.35f,
+            orbX - dpF(7f), cy - dpF(7f), orbR * 1.45f,
             intArrayOf(
-                Color.argb(255, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
-                Color.parseColor("#0D1B2A")
+                Color.parseColor("#E0F7FF"),
+                when {
+                    rightBias > 0.20f -> Color.parseColor("#14B8A6")
+                    leftBias > 0.20f -> Color.parseColor("#F43F5E")
+                    else -> Color.parseColor("#38BDF8")
+                },
+                when {
+                    rightBias > 0.20f -> Color.parseColor("#0F5E55")
+                    leftBias > 0.20f -> Color.parseColor("#881337")
+                    else -> Color.parseColor("#BE185D")
+                }
             ),
-            floatArrayOf(0f, 1f),
+            floatArrayOf(0f, 0.45f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(orbX, cy, orbR, coreFillPaint)
-        coreStrokePaint.color = Color.argb(235, 255, 255, 255)
+
+        coreStrokePaint.color = Color.argb(235, 240, 249, 255)
         canvas.drawCircle(orbX, cy, orbR, coreStrokePaint)
 
-        canvas.save()
-        val tilt = when {
-            rightBias > 0.05f -> -25f * rightBias
-            leftBias > 0.05f -> 135f * leftBias
-            else -> sin(pulsePhase * Math.PI * 4.0).toFloat() * 7f
-        }
-        canvas.rotate(tilt, orbX, cy)
-        drawHandsetGlyph(canvas, orbX, cy, dpF(11f))
-        canvas.restore()
-
-        subTextPaint.textSize = dpF(11.5f)
+        // Subtle telemetry hint below capsule
+        subTextPaint.textSize = dpF(11f)
         val hintText = when {
-            rightBias >= 0.78f -> "RELEASE TO CONNECT CALL"
+            rightBias >= 0.78f -> "RELEASE TO ANSWER CALL"
             leftBias >= 0.78f -> "RELEASE TO DECLINE CALL"
-            rightBias > 0.12f -> "SLIDING TO ANSWER  >>>"
-            leftBias > 0.12f -> "<<<  SLIDING TO DECLINE"
-            else -> "<<< DECLINE   ❄   SLIDE CORE   ❄   ANSWER >>>"
+            else -> "Slide glowing orb right to answer • left to decline"
         }
         subTextPaint.color = when {
-            rightBias >= 0.78f -> Color.rgb(16, 235, 165)
-            leftBias >= 0.78f -> Color.rgb(255, 85, 115)
+            rightBias >= 0.78f -> Color.parseColor("#5EEAD4")
+            leftBias >= 0.78f -> Color.parseColor("#FDA4AF")
             else -> Color.parseColor("#94A3B8")
         }
-        canvas.drawText(hintText, cx, height - dpF(10f), subTextPaint)
-    }
-
-    private fun drawChevron(canvas: Canvas, x: Float, y: Float, size: Float, pointingRight: Boolean) {
-        val dir = if (pointingRight) 1f else -1f
-        val p = Path().apply {
-            moveTo(x - dir * size * 0.6f, y - size)
-            lineTo(x + dir * size * 0.6f, y)
-            lineTo(x - dir * size * 0.6f, y + size)
-        }
-        canvas.drawPath(p, chevronPaint)
-    }
-
-    private fun drawHandsetGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float) {
-        val p = Path()
-        val steps = 16
-        for (i in 0..steps) {
-            val angleDeg = 210.0 + (120.0 * i / steps)
-            val rad = Math.toRadians(angleDeg)
-            val px = cx + (cos(rad) * r).toFloat()
-            val py = cy + (sin(rad) * r).toFloat() + dpF(3f)
-            if (i == 0) p.moveTo(px, py) else p.lineTo(px, py)
-        }
-        canvas.drawPath(p, phoneIconPaint)
+        canvas.drawText(hintText, cx, height - dpF(6f), subTextPaint)
     }
 }
