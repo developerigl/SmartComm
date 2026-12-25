@@ -50,6 +50,15 @@ object ChristmasTheme {
             .edit().putBoolean("snowfall_enabled", enabled).apply()
     }
 
+    fun isSantaFlightEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("santa_flight_enabled", true)
+
+    fun setSantaFlightEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("santa_flight_enabled", enabled).apply()
+    }
+
     fun attachGentleSnowfall(activity: Activity): ChristmasSnowfallView? {
         return try {
             val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: return null

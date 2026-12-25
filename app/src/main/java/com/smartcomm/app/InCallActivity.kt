@@ -38,6 +38,7 @@ class InCallActivity : AppCompatActivity() {
     private lateinit var tvName: TextView
     private lateinit var tvNumber: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var santaSleighView: SantaSleighOverlayView
     private lateinit var tvConfParticipants: TextView
 
     private lateinit var llKeypadPanel: LinearLayout
@@ -266,13 +267,21 @@ class InCallActivity : AppCompatActivity() {
         llKeypadPanel = buildDtmfKeypadPanel()
         llKeypadPanel.visibility = View.GONE
 
-        val spacer = View(this).apply {
+        val spacer = android.widget.FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
         }
+        santaSleighView = SantaSleighOverlayView(this).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.INVISIBLE
+        }
+        spacer.addView(santaSleighView)
 
         // 5. Six-Button Active Call Control Grid (2 rows x 3 buttons)
         llActiveControls = LinearLayout(this).apply {
@@ -418,10 +427,12 @@ class InCallActivity : AppCompatActivity() {
         incomingSlider = FuturisticCallSliderView(
             context = this,
             onAnswerTriggered = {
+                santaSleighView.stopFlightAndLaugh()
                 SmartInCallService.answerCall()
                 refreshUi()
             },
             onDeclineTriggered = {
+                santaSleighView.stopFlightAndLaugh()
                 SmartInCallService.declineOrHangup()
                 refreshUi()
             }
@@ -882,8 +893,14 @@ class InCallActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        SmartInCallService.onCallUiVisibilityChanged(applicationContext, true)
+    }
+
     override fun onResume() {
         super.onResume()
+        SmartInCallService.onCallUiVisibilityChanged(applicationContext, true)
         SmartInCallService.onCallUpdated = { runOnUiThread { refreshUi() } }
         refreshUi()
     }
@@ -892,7 +909,18 @@ class InCallActivity : AppCompatActivity() {
         super.onPause()
         SmartInCallService.onCallUpdated = null
         timerHandler.removeCallbacks(timerRunnable)
+        santaSleighView.stopFlightAndLaugh()
         releaseProximityLock()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        SmartInCallService.onCallUiVisibilityChanged(applicationContext, false)
+    }
+
+    override fun onDestroy() {
+        santaSleighView.releaseResources()
+        super.onDestroy()
     }
 
     private fun styleGridBtn(btn: TextView, active: Boolean, activeHex: String = "#1D6BFF", enabled: Boolean = true) {
@@ -1029,6 +1057,11 @@ class InCallActivity : AppCompatActivity() {
                 headerBanner.bannerText = "SmartComm • Incoming Call"
                 tvStatus.text = "INCOMING CALL..."
                 tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
+                if (ChristmasTheme.isSantaFlightEnabled(this)) {
+                    santaSleighView.startFlightWithLaugh()
+                } else {
+                    santaSleighView.stopFlightAndLaugh()
+                }
                 incomingSlider.visibility = View.VISIBLE
                 incomingSlider.resetSlider()
                 llRingingQuickRow.visibility = View.VISIBLE
@@ -1041,6 +1074,7 @@ class InCallActivity : AppCompatActivity() {
                 timerHandler.removeCallbacks(timerRunnable)
             }
             Call.STATE_DIALING, Call.STATE_CONNECTING -> {
+                santaSleighView.stopFlightAndLaugh()
                 headerBanner.bannerText = "SmartComm • Calling"
                 tvStatus.text = "CALLING..."
                 tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
@@ -1053,6 +1087,7 @@ class InCallActivity : AppCompatActivity() {
                 llActiveControls.visibility = View.VISIBLE
             }
             Call.STATE_ACTIVE -> {
+                santaSleighView.stopFlightAndLaugh()
                 headerBanner.bannerText = "SmartComm • Ongoing Call"
                 tvStatus.setTextColor(Color.parseColor("#6EE7B7"))
                 incomingSlider.visibility = View.GONE
@@ -1070,6 +1105,7 @@ class InCallActivity : AppCompatActivity() {
                 }
             }
             Call.STATE_HOLDING -> {
+                santaSleighView.stopFlightAndLaugh()
                 tvStatus.text = "On Hold"
                 incomingSlider.visibility = View.GONE
                 llRingingQuickRow.visibility = View.GONE
@@ -1080,6 +1116,7 @@ class InCallActivity : AppCompatActivity() {
                 llActiveControls.visibility = View.VISIBLE
             }
             Call.STATE_DISCONNECTED -> {
+                santaSleighView.stopFlightAndLaugh()
                 timerHandler.removeCallbacks(timerRunnable)
                 tvStatus.text = "Call Ended"
                 releaseProximityLock()

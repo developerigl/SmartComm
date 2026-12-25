@@ -1871,6 +1871,20 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        // 7d. Incoming Call Santa Sleigh Flight & Laugh Toggle
+        val santaOn = ChristmasTheme.isSantaFlightEnabled(this)
+        llMainList.addView(
+            createDarkButton(
+                "🎅 Incoming Call Santa Sleigh & Laugh: ${if (santaOn) "ON" else "OFF"}",
+                if (santaOn) "#3B1D2E" else "#1E2530"
+            ) {
+                val next = !ChristmasTheme.isSantaFlightEnabled(this)
+                ChristmasTheme.setSantaFlightEnabled(this, next)
+                Toast.makeText(this, "Santa Sleigh & Laugh ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
+                renderSecurityTab()
+            }
+        )
+
         // 8. Check for Updates (Manual, Optional)
         llMainList.addView(
             createDarkButton("Check for Updates (v${ForceUpdater.CURRENT_VERSION})", "#1E2530") {

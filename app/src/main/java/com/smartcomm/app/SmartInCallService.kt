@@ -1,13 +1,15 @@
 package com.smartcomm.app
 
+import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Handler
-import android.app.Notification
 import android.os.Looper
 import android.os.PowerManager
 import android.telecom.Call
@@ -27,9 +29,36 @@ data class ConferenceParticipant(
 class SmartInCallService : InCallService() {
 
     companion object {
-        private const val CHANNEL_CALLS = "smartcomm_active_calls"
-        private const val CHANNEL_INCOMING = "smartcomm_incoming_ringing_v2"
+        private const val CHANNEL_ONGOING_SHADE = "smartcomm_ongoing_shade_v3"
+        private const val CHANNEL_WAKE_LOCKSCREEN = "smartcomm_wake_lockscreen_v3"
         private const val NOTIF_ID = 9901
+
+        const val ACTION_NOTIF_SPEAKER = "com.smartcomm.app.CALL_ACTION_SPEAKER"
+        const val ACTION_NOTIF_MUTE = "com.smartcomm.app.CALL_ACTION_MUTE"
+        const val ACTION_NOTIF_END = "com.smartcomm.app.CALL_ACTION_END"
+
+        @Volatile
+        var isInCallUiVisible: Boolean = false
+
+        fun onCallUiVisibilityChanged(context: Context, visible: Boolean) {
+            isInCallUiVisible = visible
+            val svc = instance
+            if (visible) {
+                // Immediately remove any notification the instant our call screen is visible
+                if (svc != null) {
+                    svc.cancelCallNotification()
+                } else {
+                    try {
+                        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        nm.cancel(NOTIF_ID)
+                    } catch (_: Exception) {
+                    }
+                }
+            } else {
+                // User minimized / exited the call screen while still on a call -> quietly place controls in notification shade
+                svc?.updateCallNotification()
+            }
+        }
         private val mainHandler = Handler(Looper.getMainLooper())
 
         @Volatile
@@ -362,6 +391,9 @@ class SmartInCallService : InCallService() {
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         super.onCallAudioStateChanged(audioState)
         currentAudioState = audioState
+        if (!isInCallUiVisible && getTopLevelCalls().isNotEmpty()) {
+            updateCallNotification()
+        }
         onCallUpdated?.invoke()
     }
 
@@ -385,8 +417,6 @@ class SmartInCallService : InCallService() {
             PrivilegedCallRecorder.onCallBecameActive(applicationContext, call)
         }
 
-        updateCallNotification()
-
         val uiIntent = Intent(this, InCallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -396,6 +426,10 @@ class SmartInCallService : InCallService() {
             startActivity(uiIntent)
         } catch (_: Exception) {
         }
+
+        // Only post a brief wake intent if screen is off/locked so Android guarantees full-screen dialer launch.
+        // The millisecond InCallActivity appears on screen, it clears this notification immediately.
+        updateCallNotification()
         onCallUpdated?.invoke()
     }
 
@@ -413,7 +447,7 @@ class SmartInCallService : InCallService() {
         onCallUpdated?.invoke()
     }
 
-    private fun updateCallNotification() {
+    fun updateCallNotification() {
         val top = getTopLevelCalls()
         val primary = getPrimaryCall()
         if (top.isEmpty() || primary == null) {
@@ -421,36 +455,25 @@ class SmartInCallService : InCallService() {
             return
         }
 
+        // Rule 1: While the SmartComm call screen is visible (ringing, dialing, or talking), ZERO notification banner!
+        if (isInCallUiVisible) {
+            cancelCallNotification()
+            return
+        }
+
+        val state = getCallState(primary)
+        val isRinging = state == Call.STATE_RINGING || getRingingWaitingCall() != null
+
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isScreenOffOrLocked = (pm?.isInteractive == false) || (km?.isKeyguardLocked == true)
+
         val isConf = isConferenceCall(primary)
         val number = primary.details?.handle?.schemeSpecificPart.orEmpty()
         val name = when {
             isConf -> "Group Call (${primary.children.size.coerceAtLeast(2)} participants)"
             number.isNotBlank() -> ContactAndCallStore.resolveContactName(this, number)
             else -> "Caller"
-        }
-        val isRinging = getCallState(primary) == Call.STATE_RINGING || getRingingWaitingCall() != null
-        val subText = when {
-            getRingingWaitingCall() != null -> "Incoming call waiting..."
-            isConf -> "Active group conference call"
-            top.size > 1 -> "$name (+1 call on hold)"
-            isRinging -> "Incoming call • $number"
-            else -> "Ongoing call • $number"
-        }
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val targetChannel = if (isRinging) CHANNEL_INCOMING else CHANNEL_CALLS
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(
-                targetChannel,
-                if (isRinging) "Incoming Calls (Full Screen)" else "Ongoing Calls",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setBypassDnd(true)
-                enableVibration(false)
-                setSound(null, null)
-            }
-            nm.createNotificationChannel(ch)
         }
 
         val fullIntent = Intent(this, InCallActivity::class.java).apply {
@@ -465,19 +488,112 @@ class SmartInCallService : InCallService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(this, targetChannel)
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        // Rule 2: Incoming call while screen is off/locked and UI hasn't finished resuming yet ->
+        // use silent full-screen wake intent ONLY to guarantee the dialer fills the locked screen.
+        if (isRinging) {
+            if (!isScreenOffOrLocked) {
+                // Screen is unlocked & dialer is opening directly — no notification banner!
+                cancelCallNotification()
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val wakeCh = NotificationChannel(
+                    CHANNEL_WAKE_LOCKSCREEN,
+                    "Lock-Screen Call Wake",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(true)
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                nm.createNotificationChannel(wakeCh)
+            }
+            val wakeNotif = NotificationCompat.Builder(this, CHANNEL_WAKE_LOCKSCREEN)
+                .setSmallIcon(android.R.drawable.sym_action_call)
+                .setContentTitle(name)
+                .setContentText("Incoming call")
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSilent(true)
+                .setOngoing(true)
+                .setContentIntent(fullPending)
+                .setFullScreenIntent(fullPending, true)
+                .build()
+            nm.notify(NOTIF_ID, wakeNotif)
+            return
+        }
+
+        // Rule 3: User minimized / exited InCallActivity while on an active/dialing/held call ->
+        // quietly park the caller in the notification shade (IMPORTANCE_LOW = NEVER pops up as a heads-up banner!)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val shadeCh = NotificationChannel(
+                CHANNEL_ONGOING_SHADE,
+                "Minimized Active Calls (Shade Only)",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                enableVibration(false)
+                setSound(null, null)
+            }
+            nm.createNotificationChannel(shadeCh)
+        }
+
+        val subText = when {
+            isConf -> "Tap to return • Group call"
+            state == Call.STATE_HOLDING -> "On Hold • $number"
+            state == Call.STATE_DIALING || state == Call.STATE_CONNECTING -> "Calling • $number"
+            else -> "Tap to return to call • $number"
+        }
+
+        val speakerOn = getAudioRoute() == CallAudioState.ROUTE_SPEAKER
+        val muted = isMuted()
+
+        fun actionPending(action: String, reqCode: Int): PendingIntent {
+            val i = Intent(this, CallNotificationActionReceiver::class.java).apply {
+                this.action = action
+            }
+            return PendingIntent.getBroadcast(
+                this,
+                reqCode,
+                i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ONGOING_SHADE)
             .setSmallIcon(android.R.drawable.sym_action_call)
             .setContentTitle(name)
             .setContentText(subText)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSilent(true)
             .setOngoing(true)
             .setAutoCancel(false)
             .setContentIntent(fullPending)
+            .addAction(
+                0,
+                if (speakerOn) "Speaker ON" else "Speaker",
+                actionPending(ACTION_NOTIF_SPEAKER, 9911)
+            )
+            .addAction(
+                0,
+                if (muted) "Unmute" else "Mute",
+                actionPending(ACTION_NOTIF_MUTE, 9912)
+            )
+            .addAction(
+                0,
+                "End Call",
+                actionPending(ACTION_NOTIF_END, 9913)
+            )
 
-        if (isRinging) {
-            builder.setFullScreenIntent(fullPending, true)
+        val connectMs = primary.details?.connectTimeMillis ?: 0L
+        if (state == Call.STATE_ACTIVE && connectMs > 0L) {
+            builder.setWhen(connectMs).setUsesChronometer(true).setShowWhen(true)
         }
 
         nm.notify(NOTIF_ID, builder.build())
@@ -505,3 +621,23 @@ class SmartInCallService : InCallService() {
         nm.cancel(NOTIF_ID)
     }
 }
+
+class CallNotificationActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        when (intent?.action) {
+            SmartInCallService.ACTION_NOTIF_SPEAKER -> {
+                SmartInCallService.toggleSpeaker()
+                SmartInCallService.instance?.updateCallNotification()
+            }
+            SmartInCallService.ACTION_NOTIF_MUTE -> {
+                SmartInCallService.toggleMute()
+                SmartInCallService.instance?.updateCallNotification()
+            }
+            SmartInCallService.ACTION_NOTIF_END -> {
+                SmartInCallService.declineOrHangup()
+                SmartInCallService.instance?.updateCallNotification()
+            }
+        }
+    }
+}
+
