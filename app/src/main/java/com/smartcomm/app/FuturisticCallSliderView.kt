@@ -238,9 +238,9 @@ class FuturisticCallSliderView(
         trackBgPaint.shader = LinearGradient(
             trackRect.left, cy, trackRect.right, cy,
             intArrayOf(
-                Color.argb((215 + 40 * leftBias).toInt(), 92, 24, 42),
+                Color.argb((225 + 30 * leftBias).toInt(), 73, 42, 57),
                 Color.argb(235, 16, 25, 40),
-                Color.argb((215 + 40 * rightBias).toInt(), 12, 82, 74)
+                Color.argb((225 + 30 * rightBias).toInt(), 34, 75, 81)
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP

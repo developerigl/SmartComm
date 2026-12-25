@@ -913,7 +913,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         hsvFrequent.visibility = View.VISIBLE
-        for ((name, number) in freq) {
+        val festiveRings = intArrayOf(
+            Color.parseColor(ChristmasTheme.HOLLY_EMERALD),
+            Color.parseColor(ChristmasTheme.WARM_GOLD),
+            Color.parseColor(ChristmasTheme.ICE_CYAN)
+        )
+        for ((idx, pair) in freq.withIndex()) {
+            val (name, number) = pair
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -931,7 +937,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 textSize = 24f
                 gravity = Gravity.CENTER
-                background = BlossomRingDrawable(this@MainActivity, UiHelpers.avatarColorFor(name), ringWidthDp = 2.4f, showBlossomBadge = true)
+                background = BlossomRingDrawable(this@MainActivity, UiHelpers.avatarColorFor(name), ringWidthDp = 2.8f, showBlossomBadge = false, ringAccentColor = festiveRings[idx % festiveRings.size])
                 layoutParams = LinearLayout.LayoutParams(
                     UiHelpers.dp(this@MainActivity, 60),
                     UiHelpers.dp(this@MainActivity, 60)
@@ -1893,7 +1899,7 @@ class MainActivity : AppCompatActivity() {
         val santaOn = ChristmasTheme.isSantaFlightEnabled(this)
         llMainList.addView(
             createDarkButton(
-                "🎅 Incoming Call Santa Sleigh & Laugh: ${if (santaOn) "ON" else "OFF"}",
+                "🎅 Christmas Ringtone & Santa Sleigh: ${if (santaOn) "ON" else "OFF"}",
                 if (santaOn) "#7F1D1D" else "#1E2530"
             ) {
                 val next = !ChristmasTheme.isSantaFlightEnabled(this)
@@ -2455,7 +2461,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             background = UiHelpers.makeRoundedDrawable(
                 this@MainActivity,
-                Color.parseColor("#162133"),
+                Color.parseColor(ChristmasTheme.SEARCH_BG),
                 22,
                 Color.parseColor(ChristmasTheme.CARD_STROKE)
             )
@@ -2871,7 +2877,12 @@ class MainActivity : AppCompatActivity() {
             mainHandler.post {
                 if (isFinishing || isDestroyed || activeTab != ActiveTab.MESSAGES || renderGeneration.get() != snapGen) return@post
                 ringRow.removeAllViews()
-                for (st in statuses.take(10)) {
+                val statusRingPalette = intArrayOf(
+                    Color.parseColor(ChristmasTheme.HOLLY_EMERALD),
+                    Color.parseColor(ChristmasTheme.WARM_GOLD),
+                    Color.parseColor(ChristmasTheme.ICE_CYAN)
+                )
+                for ((stIdx, st) in statuses.take(10).withIndex()) {
                     val item = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         gravity = Gravity.CENTER_HORIZONTAL
@@ -2903,8 +2914,9 @@ class MainActivity : AppCompatActivity() {
                         background = BlossomRingDrawable(
                             this@MainActivity,
                             UiHelpers.avatarColorFor(st.displayName),
-                            ringWidthDp = 2.6f,
-                            showBlossomBadge = true
+                            ringWidthDp = 2.8f,
+                            showBlossomBadge = false,
+                            ringAccentColor = statusRingPalette[stIdx % statusRingPalette.size]
                         )
                         layoutParams = LinearLayout.LayoutParams(
                             UiHelpers.dp(this@MainActivity, 54),

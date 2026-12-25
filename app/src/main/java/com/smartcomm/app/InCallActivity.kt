@@ -2,6 +2,7 @@ package com.smartcomm.app
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
 import android.graphics.Color
@@ -37,7 +38,10 @@ class InCallActivity : AppCompatActivity() {
     private lateinit var tvAvatar: TextView
     private lateinit var tvName: TextView
     private lateinit var tvNumber: TextView
+    private lateinit var tvCallOnlineBadge: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var tvRingtoneSub: TextView
+    private lateinit var tvLockWakeFooter: TextView
     private lateinit var santaSleighView: SantaSleighOverlayView
     private lateinit var tvConfParticipants: TextView
 
@@ -129,6 +133,34 @@ class InCallActivity : AppCompatActivity() {
                 bottomMargin = UiHelpers.dp(this@InCallActivity, 8)
             }
         }
+
+        val onlineRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiHelpers.dp(this@InCallActivity, 4) }
+        }
+        tvCallOnlineBadge = TextView(this).apply {
+            text = "● Online"
+            textSize = 11f
+            setTextColor(Color.parseColor("#6EE7B7"))
+            background = UiHelpers.makeRoundedDrawable(
+                this@InCallActivity,
+                Color.parseColor("#0D2B22"),
+                14,
+                Color.parseColor(ChristmasTheme.HOLLY_EMERALD)
+            )
+            setPadding(
+                UiHelpers.dp(this@InCallActivity, 10),
+                UiHelpers.dp(this@InCallActivity, 3),
+                UiHelpers.dp(this@InCallActivity, 10),
+                UiHelpers.dp(this@InCallActivity, 3)
+            )
+            visibility = if (MediaRelayHelper.isDataAvailable(this@InCallActivity)) View.VISIBLE else View.INVISIBLE
+        }
+        onlineRow.addView(tvCallOnlineBadge)
 
         // 1. Call Waiting Banner (shown only when a 2nd incoming call arrives)
         bannerCallWaiting = LinearLayout(this).apply {
@@ -253,6 +285,24 @@ class InCallActivity : AppCompatActivity() {
             textSize = 15f
             setTextColor(Color.parseColor("#4FC3F7"))
             gravity = Gravity.CENTER
+        }
+
+        tvRingtoneSub = TextView(this).apply {
+            text = "Ringtone: Santa Claus Laughter • Ringing"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, UiHelpers.dp(this@InCallActivity, 5), 0, 0)
+            visibility = View.GONE
+        }
+
+        tvLockWakeFooter = TextView(this).apply {
+            text = "🔒 Screen Locked • SmartComm Wake Active"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, UiHelpers.dp(this@InCallActivity, 10), 0, 0)
+            visibility = View.GONE
         }
 
         tvConfParticipants = TextView(this).apply {
@@ -496,12 +546,14 @@ class InCallActivity : AppCompatActivity() {
         llRingingQuickRow.addView(btnRingMute)
 
         root.addView(headerBanner)
+        root.addView(onlineRow)
         root.addView(bannerCallWaiting)
         root.addView(bannerHeldCall)
         root.addView(tvAvatar)
         root.addView(tvName)
         root.addView(tvNumber)
         root.addView(tvStatus)
+        root.addView(tvRingtoneSub)
         root.addView(tvConfParticipants)
         root.addView(llKeypadPanel)
         root.addView(spacer)
@@ -510,6 +562,7 @@ class InCallActivity : AppCompatActivity() {
         root.addView(incomingSlider)
         root.addView(llRingingQuickRow)
         root.addView(bottomRow)
+        root.addView(tvLockWakeFooter)
 
         setContentView(root)
         ChristmasTheme.attachGentleSnowfall(this)
@@ -1054,14 +1107,23 @@ class InCallActivity : AppCompatActivity() {
         val state = SmartInCallService.getCallState(call)
         when (state) {
             Call.STATE_RINGING -> {
-                headerBanner.bannerText = "SmartComm • Incoming Call"
+                headerBanner.bannerText = "SmartComm • Incoming Call ❄"
                 tvStatus.text = "INCOMING CALL..."
                 tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
                 if (ChristmasTheme.isSantaFlightEnabled(this)) {
                     santaSleighView.startFlightWithLaugh()
+                    tvRingtoneSub.text = if (ChristmasTheme.isChristmasNewYearSeason()) {
+                        "Ringtone: Santa Claus Laughter • Ringing"
+                    } else {
+                        "SmartComm • Ringing"
+                    }
+                    tvRingtoneSub.visibility = View.VISIBLE
                 } else {
                     santaSleighView.stopFlightAndLaugh()
+                    tvRingtoneSub.visibility = View.GONE
                 }
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                tvLockWakeFooter.visibility = if (km?.isKeyguardLocked == true) View.VISIBLE else View.GONE
                 incomingSlider.visibility = View.VISIBLE
                 incomingSlider.resetSlider()
                 llRingingQuickRow.visibility = View.VISIBLE
@@ -1075,6 +1137,8 @@ class InCallActivity : AppCompatActivity() {
             }
             Call.STATE_DIALING, Call.STATE_CONNECTING -> {
                 santaSleighView.stopFlightAndLaugh()
+                tvRingtoneSub.visibility = View.GONE
+                tvLockWakeFooter.visibility = View.GONE
                 headerBanner.bannerText = "SmartComm • Calling"
                 tvStatus.text = "CALLING..."
                 tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
@@ -1088,6 +1152,8 @@ class InCallActivity : AppCompatActivity() {
             }
             Call.STATE_ACTIVE -> {
                 santaSleighView.stopFlightAndLaugh()
+                tvRingtoneSub.visibility = View.GONE
+                tvLockWakeFooter.visibility = View.GONE
                 headerBanner.bannerText = "SmartComm • Ongoing Call"
                 tvStatus.setTextColor(Color.parseColor("#6EE7B7"))
                 incomingSlider.visibility = View.GONE
@@ -1106,6 +1172,8 @@ class InCallActivity : AppCompatActivity() {
             }
             Call.STATE_HOLDING -> {
                 santaSleighView.stopFlightAndLaugh()
+                tvRingtoneSub.visibility = View.GONE
+                tvLockWakeFooter.visibility = View.GONE
                 tvStatus.text = "On Hold"
                 incomingSlider.visibility = View.GONE
                 llRingingQuickRow.visibility = View.GONE
@@ -1117,6 +1185,8 @@ class InCallActivity : AppCompatActivity() {
             }
             Call.STATE_DISCONNECTED -> {
                 santaSleighView.stopFlightAndLaugh()
+                tvRingtoneSub.visibility = View.GONE
+                tvLockWakeFooter.visibility = View.GONE
                 timerHandler.removeCallbacks(timerRunnable)
                 tvStatus.text = "Call Ended"
                 releaseProximityLock()

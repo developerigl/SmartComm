@@ -301,7 +301,7 @@ object CallerIdOverlayHelper {
     ) {
         mainHandler.post {
             try {
-                if (!canDrawOverlay(context)) return@post
+                if (!canDrawOverlay(context) || SmartInCallService.isInCallUiVisible) return@post
                 removeCurrentOverlay(context)
 
                 val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
@@ -416,6 +416,188 @@ object CallerIdOverlayHelper {
 
                 mainHandler.removeCallbacks(autoDismissRunnable)
                 mainHandler.postDelayed(autoDismissRunnable, 24_000L)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Bulletproof Lock-Screen / Deep-Sleep Incoming Call Card for Xiaomi MIUI & strict OEMs.
+     * Shown ONLY if InCallActivity was blocked from appearing on screen while ringing.
+     * Automatically dismissed the millisecond InCallActivity becomes visible or the call ends.
+     */
+    fun showInteractiveIncomingOverlay(
+        context: Context,
+        rawNumber: String,
+        resolvedName: String
+    ) {
+        val appCtx = context.applicationContext
+        if (!canDrawOverlay(appCtx)) return
+        if (SmartInCallService.isInCallUiVisible) return
+
+        mainHandler.post {
+            try {
+                if (SmartInCallService.isInCallUiVisible) return@post
+                if (!canDrawOverlay(appCtx)) return@post
+                removeCurrentOverlay(appCtx)
+
+                val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+                val displayName = resolvedName.ifBlank { rawNumber.ifBlank { "Incoming Caller" } }
+
+                val card = LinearLayout(appCtx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = SnowCapCardDrawable(
+                        appCtx,
+                        fillColor = Color.parseColor(ChristmasTheme.BG_NIGHT),
+                        strokeColor = Color.parseColor(ChristmasTheme.ICE_CYAN),
+                        cornerDp = 20f,
+                        showSnowCap = true
+                    )
+                    val p = UiHelpers.dp(appCtx, 16)
+                    setPadding(p, p, p, p)
+                    elevation = UiHelpers.dp(appCtx, 14).toFloat()
+                    setOnClickListener {
+                        try {
+                            val ui = Intent(appCtx, InCallActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            }
+                            appCtx.startActivity(ui)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
+                // Top caller identity row
+                val topRow = LinearLayout(appCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val avatar = TextView(appCtx).apply {
+                    text = UiHelpers.initialFor(displayName)
+                    textSize = 18f
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    background = BlossomRingDrawable(
+                        appCtx,
+                        UiHelpers.avatarColorFor(displayName),
+                        ringWidthDp = 2.6f,
+                        showBlossomBadge = true
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        UiHelpers.dp(appCtx, 48),
+                        UiHelpers.dp(appCtx, 48)
+                    )
+                }
+                val infoCol = LinearLayout(appCtx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = UiHelpers.dp(appCtx, 12)
+                    }
+                }
+                infoCol.addView(TextView(appCtx).apply {
+                    text = "❄ SmartComm • INCOMING CALL"
+                    textSize = 11f
+                    setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
+                })
+                infoCol.addView(TextView(appCtx).apply {
+                    text = displayName
+                    textSize = 18f
+                    setTextColor(Color.WHITE)
+                    isSingleLine = true
+                })
+                if (rawNumber.isNotBlank() && rawNumber != displayName) {
+                    infoCol.addView(TextView(appCtx).apply {
+                        text = rawNumber
+                        textSize = 13f
+                        setTextColor(Color.parseColor("#CBD5E1"))
+                        isSingleLine = true
+                    })
+                }
+                topRow.addView(avatar)
+                topRow.addView(infoCol)
+                card.addView(topRow)
+
+                // Direct Answer / Decline / Full-Screen action row
+                val btnRow = LinearLayout(appCtx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = UiHelpers.dp(appCtx, 14) }
+                }
+
+                val btnDecline = TextView(appCtx).apply {
+                    text = "✕ Decline"
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    background = UiHelpers.makeRoundedDrawable(appCtx, Color.parseColor(ChristmasTheme.XMAS_RED), 18)
+                    layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(appCtx, 44), 1f).apply {
+                        marginEnd = UiHelpers.dp(appCtx, 8)
+                    }
+                    setOnClickListener {
+                        dismiss(appCtx)
+                        SmartInCallService.declineOrHangup()
+                    }
+                }
+
+                val btnAnswer = TextView(appCtx).apply {
+                    text = "✓ Answer"
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    background = UiHelpers.makeRoundedDrawable(appCtx, Color.parseColor(ChristmasTheme.HOLLY_EMERALD), 18)
+                    layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(appCtx, 44), 1f).apply {
+                        marginStart = UiHelpers.dp(appCtx, 8)
+                    }
+                    setOnClickListener {
+                        dismiss(appCtx)
+                        SmartInCallService.answerCall()
+                        try {
+                            val ui = Intent(appCtx, InCallActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            }
+                            appCtx.startActivity(ui)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
+                btnRow.addView(btnDecline)
+                btnRow.addView(btnAnswer)
+                card.addView(btnRow)
+
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = UiHelpers.dp(appCtx, 38)
+                }
+
+                val outer = LinearLayout(appCtx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    val hm = UiHelpers.dp(appCtx, 14)
+                    setPadding(hm, 0, hm, 0)
+                    addView(card)
+                }
+
+                wm.addView(outer, params)
+                activeOverlayView = outer
+
+                mainHandler.removeCallbacks(autoDismissRunnable)
+                mainHandler.postDelayed(autoDismissRunnable, 60_000L)
             } catch (_: Exception) {
             }
         }

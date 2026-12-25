@@ -34,7 +34,7 @@ jobs:
           echo "/tmp/gradle-dist/gradle-8.9/bin" >> "$GITHUB_PATH"
           rm -f /tmp/gradle-8.9-bin.zip
 
-      - name: Bundle Real CC0 Human Santa Laugh Audio
+      - name: Bundle Real CC0 Human Santa Laugh & Christmas Ringtone Audio
         run: |
           mkdir -p app/src/main/res/raw
           if [ ! -s app/src/main/res/raw/santa_laugh.mp3 ]; then
@@ -48,6 +48,19 @@ jobs:
                 break
               fi
               rm -f app/src/main/res/raw/santa_laugh.mp3
+            done
+          fi
+          if [ ! -s app/src/main/res/raw/christmas_ringtone.mp3 ]; then
+            for URL in \
+              "https://bigsoundbank.com/UPLOAD/mp3/0465.mp3" \
+              "https://bigsoundbank.com/UPLOAD/mp3/0585.mp3" \
+              "https://bigsoundbank.com/UPLOAD/mp3/1124.mp3"; do
+              echo "Downloading verified CC0 Christmas ringtone audio: $URL"
+              if curl -fsSL -A "Mozilla/5.0" --connect-timeout 15 --max-time 40 "$URL" -o app/src/main/res/raw/christmas_ringtone.mp3 && [ "$(wc -c < app/src/main/res/raw/christmas_ringtone.mp3)" -gt 20000 ]; then
+                echo "Bundled real Christmas ringtone audio ($(wc -c < app/src/main/res/raw/christmas_ringtone.mp3) bytes)"
+                break
+              fi
+              rm -f app/src/main/res/raw/christmas_ringtone.mp3
             done
           fi
 

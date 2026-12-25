@@ -40,11 +40,14 @@ class SantaSleighOverlayView(context: Context) : View(context) {
     private var flightAnimator: ValueAnimator? = null
     private val sparkles = ArrayDeque<Sparkle>(48)
 
-    // Real studio-recorded CC0 Santa laugh audio player (plays behind ringtone ONLY when ringer is normal)
+    // Real studio-recorded CC0 Christmas Ringtone + Human Santa Laugh players (strictly respect Silent/Vibrate)
     @Volatile
     private var laughPlayer: MediaPlayer? = null
+    @Volatile
+    private var ringtonePlayer: MediaPlayer? = null
     private var laughResId: Int = 0
-    private var laughResResolved = false
+    private var ringtoneResId: Int = 0
+    private var audioResResolved = false
 
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val reinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -72,6 +75,10 @@ class SantaSleighOverlayView(context: Context) : View(context) {
         lastPassIndex = -1
         sparkles.clear()
 
+        if (ChristmasTheme.shouldPlayFestiveCallAudio(context)) {
+            startChristmasRingtoneLoop()
+        }
+
         flightAnimator?.cancel()
         flightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 6200L
@@ -83,10 +90,14 @@ class SantaSleighOverlayView(context: Context) : View(context) {
                 val p = anim.animatedValue as Float
                 if (p < flightProgress) {
                     sparkles.clear()
-                    triggerSantaLaughBehindRingtone()
+                    if (ChristmasTheme.shouldPlayFestiveCallAudio(context)) {
+                        triggerSantaLaughBehindRingtone()
+                    }
                 } else if (lastPassIndex == -1 && p > 0.04f) {
                     lastPassIndex = 0
-                    triggerSantaLaughBehindRingtone()
+                    if (ChristmasTheme.shouldPlayFestiveCallAudio(context)) {
+                        triggerSantaLaughBehindRingtone()
+                    }
                 }
                 flightProgress = p
                 gallopPhase = (gallopPhase + 0.24f) % (2f * PI.toFloat())
@@ -101,7 +112,7 @@ class SantaSleighOverlayView(context: Context) : View(context) {
         flightAnimator?.cancel()
         flightAnimator = null
         sparkles.clear()
-        stopLaughAudioNow()
+        stopAllFestiveAudioNow()
         visibility = INVISIBLE
     }
 
@@ -109,30 +120,68 @@ class SantaSleighOverlayView(context: Context) : View(context) {
         stopFlightAndLaugh()
     }
 
-    private fun resolveSantaLaughResId(): Int {
-        if (!laughResResolved) {
-            laughResResolved = true
+    private fun resolveFestiveAudioResIds() {
+        if (!audioResResolved) {
+            audioResResolved = true
             laughResId = try {
                 resources.getIdentifier("santa_laugh", "raw", context.packageName)
             } catch (_: Exception) {
                 0
             }
+            ringtoneResId = try {
+                resources.getIdentifier("christmas_ringtone", "raw", context.packageName)
+            } catch (_: Exception) {
+                0
+            }
         }
-        return laughResId
+    }
+
+    private fun isRingerNormal(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return am.ringerMode == AudioManager.RINGER_MODE_NORMAL
+    }
+
+    private fun startChristmasRingtoneLoop() {
+        if (!isAnimating || !isRingerNormal()) return
+        resolveFestiveAudioResIds()
+        if (ringtoneResId == 0 || ringtonePlayer != null) return
+        try {
+            val afd = context.resources.openRawResourceFd(ringtoneResId) ?: return
+            val mp = MediaPlayer().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                }
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                isLooping = true
+                setVolume(0.55f, 0.55f) // Festive Christmas melody/bells cleanly blended during ringing
+                setOnErrorListener { player, _, _ ->
+                    try { player.release() } catch (_: Exception) {}
+                    if (ringtonePlayer === player) ringtonePlayer = null
+                    true
+                }
+                prepare()
+                start()
+            }
+            ringtonePlayer = mp
+        } catch (_: Exception) {
+            stopRingtonePlayerNow()
+        }
     }
 
     private fun triggerSantaLaughBehindRingtone() {
-        if (!isAnimating) return
-        // Strictly respect Silent / Vibrate phone ringer mode — never play on silent!
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        if (!isAnimating || !isRingerNormal()) return
+        resolveFestiveAudioResIds()
+        if (laughResId == 0) return
 
-        val resId = resolveSantaLaughResId()
-        if (resId == 0) return
-
-        stopLaughAudioNow()
+        stopLaughPlayerNow()
         try {
-            val afd = context.resources.openRawResourceFd(resId) ?: return
+            val afd = context.resources.openRawResourceFd(laughResId) ?: return
             val mp = MediaPlayer().apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     setAudioAttributes(
@@ -144,7 +193,7 @@ class SantaSleighOverlayView(context: Context) : View(context) {
                 }
                 setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 afd.close()
-                setVolume(0.72f, 0.72f) // Crisp, joyful human Santa laugh blended cleanly behind ringtone
+                setVolume(0.84f, 0.84f) // Clear real human Santa "Ho! Ho! Ho!" over the Christmas ringtone
                 setOnCompletionListener { player ->
                     try { player.release() } catch (_: Exception) {}
                     if (laughPlayer === player) laughPlayer = null
@@ -159,23 +208,31 @@ class SantaSleighOverlayView(context: Context) : View(context) {
             }
             laughPlayer = mp
         } catch (_: Exception) {
-            stopLaughAudioNow()
+            stopLaughPlayerNow()
         }
     }
 
-    private fun stopLaughAudioNow() {
+    private fun stopLaughPlayerNow() {
         val mp = laughPlayer
         laughPlayer = null
         if (mp != null) {
-            try {
-                if (mp.isPlaying) mp.stop()
-            } catch (_: Exception) {
-            }
-            try {
-                mp.release()
-            } catch (_: Exception) {
-            }
+            try { if (mp.isPlaying) mp.stop() } catch (_: Exception) {}
+            try { mp.release() } catch (_: Exception) {}
         }
+    }
+
+    private fun stopRingtonePlayerNow() {
+        val mp = ringtonePlayer
+        ringtonePlayer = null
+        if (mp != null) {
+            try { if (mp.isPlaying) mp.stop() } catch (_: Exception) {}
+            try { mp.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopAllFestiveAudioNow() {
+        stopLaughPlayerNow()
+        stopRingtonePlayerNow()
     }
 
     override fun onDetachedFromWindow() {

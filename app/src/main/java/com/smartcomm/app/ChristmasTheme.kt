@@ -26,12 +26,15 @@ import kotlin.random.Random
 object ChristmasTheme {
     private const val PREFS = "smartcomm_christmas_theme"
 
-    // Exact Midnight Christmas Frost Palette
-    const val BG_NIGHT = "#0C1824"
-    const val BG_NIGHT_DEEP = "#071019"
-    const val CARD_DARK = "#122233"
-    const val CARD_DARK_UNREAD = "#172D42"
-    const val CARD_STROKE = "#27415C"
+    // Exact Sampled Vibrant Midnight Christmas Palette
+    const val BG_NIGHT = "#141F31"
+    const val BG_NIGHT_MID = "#161F30"
+    const val BG_NIGHT_DEEP = "#0D1522"
+    const val CARD_DARK = "#182132"
+    const val CARD_DARK_UNREAD = "#1D2C42"
+    const val CARD_STROKE = "#2E435C"
+    const val SEARCH_BG = "#233144"
+    const val NAV_DARK = "#182333"
     const val FROST_WHITE = "#E6F4FF"
     const val HOLLY_EMERALD = "#10B981"
     const val HOLLY_DARK = "#059669"
@@ -65,6 +68,17 @@ object ChristmasTheme {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean("santa_flight_enabled", enabled).apply()
     }
+
+    // Active throughout Christmas all the way through Happy New Year (Dec 1 - Jan 5)
+    fun isChristmasNewYearSeason(): Boolean {
+        val cal = java.util.Calendar.getInstance()
+        val month = cal.get(java.util.Calendar.MONTH) // 0-indexed: Dec = 11, Jan = 0
+        val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        return month == java.util.Calendar.DECEMBER || (month == java.util.Calendar.JANUARY && day <= 5)
+    }
+
+    fun shouldPlayFestiveCallAudio(context: Context): Boolean =
+        isSantaFlightEnabled(context) && isChristmasNewYearSeason()
 
     fun attachGentleSnowfall(activity: Activity): ChristmasSnowfallView? {
         return try {
@@ -198,9 +212,9 @@ class WinterNightBackgroundDrawable : Drawable() {
         bgPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
             intArrayOf(
-                Color.parseColor("#102233"),
-                Color.parseColor("#0C1824"),
-                Color.parseColor("#071019")
+                Color.parseColor("#141F31"),
+                Color.parseColor("#161F30"),
+                Color.parseColor("#0D1522")
             ),
             floatArrayOf(0f, 0.44f, 1f),
             Shader.TileMode.CLAMP
@@ -320,13 +334,14 @@ class SnowCapCardDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-/** Circular avatar glowing Frost-Cyan -> Christmas Gold -> Evergreen halo with Golden Star / Holly accent */
+/** Circular avatar glowing luminous Christmas halo (matching exact design rings + holly & berries) */
 class BlossomRingDrawable(
     context: Context,
     private val innerFillColor: Int,
     private val ringWidthDp: Float = 3.0f,
     private val showBlossomBadge: Boolean = true,
-    private val doubleBlossom: Boolean = false
+    private val doubleBlossom: Boolean = false,
+    private val ringAccentColor: Int? = null
 ) : Drawable() {
     private val d = context.resources.displayMetrics.density
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -342,47 +357,61 @@ class BlossomRingDrawable(
         val rw = ringWidthDp * d
         val outerR = (min(w, h) / 2f) - rw - 1.5f * d
 
-        // Soft festive winter halo
-        glowPaint.strokeWidth = rw * 2.1f
-        glowPaint.shader = SweepGradient(
-            cx, cy,
-            intArrayOf(
-                Color.argb(72, 56, 189, 248),
-                Color.argb(85, 251, 191, 36),
-                Color.argb(75, 16, 185, 129),
-                Color.argb(72, 56, 189, 248)
-            ),
-            null
-        )
-        canvas.drawCircle(cx, cy, outerR, glowPaint)
+        if (ringAccentColor != null) {
+            // Vibrant single-color luminous ring (Evergreen / Gold / Ice Cyan status rings)
+            glowPaint.strokeWidth = rw * 2.0f
+            glowPaint.shader = null
+            glowPaint.color = Color.argb(82, Color.red(ringAccentColor), Color.green(ringAccentColor), Color.blue(ringAccentColor))
+            canvas.drawCircle(cx, cy, outerR, glowPaint)
 
-        // Inner circular background
-        fillPaint.color = innerFillColor
-        canvas.drawCircle(cx, cy, outerR - rw * 0.7f, fillPaint)
+            fillPaint.color = innerFillColor
+            canvas.drawCircle(cx, cy, outerR - rw * 0.65f, fillPaint)
 
-        // Crisp Ice-Cyan -> Gold -> Evergreen festive gradient ring
-        ringPaint.strokeWidth = rw
-        ringPaint.shader = SweepGradient(
-            cx, cy,
-            intArrayOf(
-                Color.parseColor("#38BDF8"),
-                Color.parseColor("#FBBF24"),
-                Color.parseColor("#10B981"),
-                Color.parseColor("#38BDF8")
-            ),
-            null
-        )
-        canvas.drawCircle(cx, cy, outerR, ringPaint)
+            ringPaint.strokeWidth = rw
+            ringPaint.shader = null
+            ringPaint.color = ringAccentColor
+            canvas.drawCircle(cx, cy, outerR, ringPaint)
+        } else {
+            // Signature Glowing Ice-Cyan -> Crimson-Coral -> Warm Gold Halo (Incoming Call & Hero Rings)
+            glowPaint.strokeWidth = rw * 2.2f
+            glowPaint.shader = SweepGradient(
+                cx, cy,
+                intArrayOf(
+                    Color.argb(95, 56, 189, 248),
+                    Color.argb(100, 239, 68, 68),
+                    Color.argb(95, 251, 191, 36),
+                    Color.argb(95, 56, 189, 248)
+                ),
+                null
+            )
+            canvas.drawCircle(cx, cy, outerR, glowPaint)
 
-        if (showBlossomBadge) {
+            fillPaint.color = innerFillColor
+            canvas.drawCircle(cx, cy, outerR - rw * 0.65f, fillPaint)
+
+            ringPaint.strokeWidth = rw
+            ringPaint.shader = SweepGradient(
+                cx, cy,
+                intArrayOf(
+                    Color.parseColor("#38BDF8"),
+                    Color.parseColor("#EF4444"),
+                    Color.parseColor("#FBBF24"),
+                    Color.parseColor("#38BDF8")
+                ),
+                null
+            )
+            canvas.drawCircle(cx, cy, outerR, ringPaint)
+        }
+
+        if (doubleBlossom) {
+            // Evergreen Holly & Glossy Red Christmas Berries at bottom-right of incoming caller avatar (matches mockup!)
+            val bx2 = cx + outerR * 0.68f
+            val by2 = cy + outerR * 0.68f
+            ChristmasTheme.drawChristmasOrnament(canvas, bx2, by2, (outerR * 0.22f).coerceIn(5.5f * d, 11f * d), withHolly = true)
+        } else if (showBlossomBadge) {
             val bx = cx + outerR * 0.70f
             val by = cy - outerR * 0.70f
-            ChristmasTheme.drawChristmasStar(canvas, bx, by, (outerR * 0.25f).coerceIn(5.0f * d, 11f * d))
-        }
-        if (doubleBlossom) {
-            val bx2 = cx - outerR * 0.72f
-            val by2 = cy + outerR * 0.68f
-            ChristmasTheme.drawChristmasOrnament(canvas, bx2, by2, (outerR * 0.20f).coerceIn(4.8f * d, 9.5f * d), withHolly = true)
+            ChristmasTheme.drawChristmasStar(canvas, bx, by, (outerR * 0.24f).coerceIn(4.8f * d, 10f * d))
         }
     }
 
@@ -406,8 +435,8 @@ class SnowDriftBottomBarDrawable(context: Context) : Drawable() {
 
         bgPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
-            Color.parseColor("#0F1D2B"),
-            Color.parseColor("#071019"),
+            Color.parseColor("#182333"),
+            Color.parseColor("#0F1826"),
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(0f, 5f * d, w, h, bgPaint)
@@ -655,7 +684,7 @@ class CallScreenHeaderBannerView(context: Context) : View(context) {
         isFakeBoldText = true
         textSize = 14f * d
     }
-    var bannerText: String = "SmartComm • Incoming Call"
+    var bannerText: String = "SmartComm • Incoming Call ❄"
         set(value) {
             field = value
             invalidate()
@@ -775,13 +804,13 @@ class ChristmasSnowfallView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
         if (flakes.isEmpty()) {
-            repeat(32) { flakes.add(spawnFlake(w, h, randomY = true)) }
+            repeat(48) { flakes.add(spawnFlake(w, h, randomY = true)) }
         }
     }
 
     private fun spawnFlake(w: Int, h: Int, randomY: Boolean): Flake {
-        val isStar = rng.nextInt(7) == 0
-        val r = dpF(if (isStar) 2.6f else (1.0f + rng.nextFloat() * 1.9f))
+        val isStar = rng.nextInt(4) == 0
+        val r = dpF(if (isStar) (3.2f + rng.nextFloat() * 2.0f) else (1.2f + rng.nextFloat() * 2.1f))
         return Flake(
             x = rng.nextFloat() * w,
             y = if (randomY) rng.nextFloat() * h else -r * 2f,
@@ -790,7 +819,7 @@ class ChristmasSnowfallView(context: Context) : View(context) {
             driftAmp = dpF(0.18f + rng.nextFloat() * 0.42f),
             driftFreq = 0.014f + rng.nextFloat() * 0.022f,
             phase = rng.nextFloat() * 6.28f,
-            alpha = 32 + rng.nextInt(54),
+            alpha = 52 + rng.nextInt(88),
             isGoldGlint = !isStar && rng.nextInt(6) == 0,
             isStarCrystal = isStar
         )
@@ -823,7 +852,7 @@ class ChristmasSnowfallView(context: Context) : View(context) {
 
         for (f in flakes) {
             if (f.isStarCrystal) {
-                crystalPaint.color = Color.argb((f.alpha + 25).coerceAtMost(120), 232, 246, 255)
+                crystalPaint.color = Color.argb((f.alpha + 40).coerceAtMost(175), 224, 245, 255)
                 val r = f.radius
                 canvas.drawLine(f.x - r, f.y, f.x + r, f.y, crystalPaint)
                 canvas.drawLine(f.x, f.y - r, f.x, f.y + r, crystalPaint)

@@ -48,7 +48,8 @@ class SmartInCallService : InCallService() {
             isInCallUiVisible = visible
             val svc = instance
             if (visible) {
-                // Immediately remove any notification the instant our call screen is visible
+                // Immediately clear any wake notification or lock-screen overlay the instant InCallActivity is visible
+                CallerIdOverlayHelper.dismiss(context.applicationContext)
                 if (svc != null) {
                     svc.cancelCallNotification()
                 } else {
@@ -459,16 +460,21 @@ class SmartInCallService : InCallService() {
         // 2. Directly launch full-screen InCallActivity
         launchInCallUiSafely()
 
-        // 3. 500ms watchdog: if Xiaomi/MIUI silently blocked the first launch while still ringing,
-        //    retry launching InCallActivity and ensure the CallStyle notification stays active.
+        // 3. 350ms deep-sleep/lock-screen watchdog: if Xiaomi/MIUI silently blocked InCallActivity,
+        //    wake the screen again, retry Activity launch, keep CallStyle active, AND display the
+        //    interactive Midnight Frost incoming call card directly over the lock screen!
         if (isRinging) {
             mainHandler.postDelayed({
                 val primary = getPrimaryCall()
                 if (primary != null && getCallState(primary) == Call.STATE_RINGING && !isInCallUiVisible) {
+                    wakeScreenBrieflyForIncomingCall()
                     launchInCallUiSafely()
                     updateCallNotification()
+                    val num = primary.details?.handle?.schemeSpecificPart.orEmpty()
+                    val resolved = if (num.isNotBlank()) ContactAndCallStore.resolveContactName(applicationContext, num) else "Incoming Caller"
+                    CallerIdOverlayHelper.showInteractiveIncomingOverlay(applicationContext, num, resolved)
                 }
-            }, 500L)
+            }, 350L)
         }
 
         onCallUpdated?.invoke()
@@ -650,7 +656,7 @@ class SmartInCallService : InCallService() {
                         PowerManager.ON_AFTER_RELEASE,
                     "SmartComm:IncomingCallScreenWake"
                 )
-                wl.acquire(6000L)
+                wl.acquire(15000L)
             }
         } catch (_: Exception) {
         }
