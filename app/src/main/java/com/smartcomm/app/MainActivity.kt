@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -307,6 +308,15 @@ class MainActivity : AppCompatActivity() {
                 handleExternalIntent(intent)
             }
             refreshCurrentTab()
+            ForceUpdater.checkSilentlyForBanner(this) { info ->
+                if (info != null) {
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed && activeTab == ActiveTab.SECURITY) {
+                            renderSecurityTab()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1885,12 +1895,116 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // 8. Check for Updates (Manual, Optional)
-        llMainList.addView(
-            createDarkButton("Check for Updates (v${ForceUpdater.CURRENT_VERSION})", "#1E2530") {
-                ForceUpdater.checkForForceUpdate(this, showUpToDateToast = true)
+        // 8. Check for Updates (Manual Tap-to-Update) + Attached "New Update Available" Block
+        val availUpdate = ForceUpdater.cachedAvailableUpdate
+        val updateGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 0, 0, UiHelpers.dp(this@MainActivity, 10))
             }
-        )
+        }
+
+        val radiusPx = UiHelpers.dp(this, 15).toFloat()
+        val btnCheckUpdate = TextView(this).apply {
+            text = "Check for Updates (v${ForceUpdater.CURRENT_VERSION})"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            val pad = UiHelpers.dp(this@MainActivity, 14)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            background = if (availUpdate != null) {
+                GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(Color.parseColor(ChristmasTheme.CARD_DARK))
+                    setStroke(UiHelpers.dp(this@MainActivity, 1), Color.parseColor(ChristmasTheme.CARD_STROKE))
+                    cornerRadii = floatArrayOf(
+                        radiusPx, radiusPx,
+                        radiusPx, radiusPx,
+                        0f, 0f,
+                        0f, 0f
+                    )
+                }
+            } else {
+                SnowCapCardDrawable(
+                    this@MainActivity,
+                    fillColor = Color.parseColor(ChristmasTheme.CARD_DARK),
+                    strokeColor = Color.parseColor(ChristmasTheme.CARD_STROKE),
+                    cornerDp = 15f,
+                    showSnowCap = true
+                )
+            }
+            setOnClickListener {
+                ForceUpdater.checkForForceUpdate(this@MainActivity, showUpToDateToast = true) {
+                    if (!isFinishing && !isDestroyed && activeTab == ActiveTab.SECURITY) {
+                        renderSecurityTab()
+                    }
+                }
+            }
+        }
+        updateGroup.addView(btnCheckUpdate)
+
+        if (availUpdate != null) {
+            val attachedBanner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                val hp = UiHelpers.dp(this@MainActivity, 14)
+                val vp = UiHelpers.dp(this@MainActivity, 11)
+                setPadding(hp, vp, hp, vp)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(Color.parseColor("#0D2B22"))
+                    setStroke(UiHelpers.dp(this@MainActivity, 1), Color.parseColor(ChristmasTheme.HOLLY_EMERALD))
+                    cornerRadii = floatArrayOf(
+                        0f, 0f,
+                        0f, 0f,
+                        radiusPx, radiusPx,
+                        radiusPx, radiusPx
+                    )
+                }
+                setOnClickListener {
+                    ForceUpdater.showUpdateDialog(this@MainActivity, availUpdate)
+                }
+            }
+            attachedBanner.addView(TextView(this).apply {
+                text = "✨ New Update Available (v${availUpdate.version})"
+                setTextColor(Color.parseColor("#6EE7B7"))
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+            })
+            attachedBanner.addView(TextView(this).apply {
+                text = "A better version of SmartComm is ready • Tap to update"
+                setTextColor(Color.parseColor("#D1FAE5"))
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                setPadding(0, UiHelpers.dp(this@MainActivity, 3), 0, 0)
+            })
+            updateGroup.addView(attachedBanner)
+        } else {
+            // Silently check in background when Security opens; if a new release is detected, attach the banner
+            ForceUpdater.checkSilentlyForBanner(this) { found ->
+                if (found != null) {
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed && activeTab == ActiveTab.SECURITY) {
+                            renderSecurityTab()
+                        }
+                    }
+                }
+            }
+        }
+
+        llMainList.addView(updateGroup)
     }
 
     private fun openNotificationSettings() {

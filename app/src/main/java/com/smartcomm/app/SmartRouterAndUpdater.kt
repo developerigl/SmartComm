@@ -995,12 +995,65 @@ class GroupSchedulerWorker(appContext: Context, params: WorkerParameters) :
     }
 }
 
-object ForceUpdater {
-    const val CURRENT_VERSION = "2.6.3"
-    private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
+data class UpdateInfo(
+    val version: String,
+    val apkUrl: String
+)
 
-    // Manual, optional update check — only runs when the user taps "Check for Updates"
-    fun checkForForceUpdate(activity: Activity, showUpToDateToast: Boolean = false) {
+object ForceUpdater {
+    const val CURRENT_VERSION = "2.6.4"
+    private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
+    private const val SILENT_CHECK_INTERVAL_MS = 10L * 60L * 1000L
+
+    @Volatile
+    var cachedAvailableUpdate: UpdateInfo? = null
+        private set
+
+    @Volatile
+    private var lastSilentCheckMs: Long = 0L
+
+    @Volatile
+    private var silentCheckInFlight: Boolean = false
+
+    // Lightweight background check used solely to display the attached "New Update Available" block.
+    // Never forces an update or blocks app usage.
+    fun checkSilentlyForBanner(
+        context: Context,
+        forceNetwork: Boolean = false,
+        onResult: ((UpdateInfo?) -> Unit)? = null
+    ) {
+        val now = System.currentTimeMillis()
+        if (!forceNetwork && lastSilentCheckMs > 0L && (now - lastSilentCheckMs) < SILENT_CHECK_INTERVAL_MS) {
+            onResult?.invoke(cachedAvailableUpdate)
+            return
+        }
+        if (!MediaRelayHelper.isDataAvailable(context)) {
+            onResult?.invoke(cachedAvailableUpdate)
+            return
+        }
+        if (silentCheckInFlight) return
+        silentCheckInFlight = true
+
+        Thread {
+            try {
+                val info = fetchLatestVerifiedUpdateSync()
+                lastSilentCheckMs = System.currentTimeMillis()
+                cachedAvailableUpdate = info
+                onResult?.invoke(info)
+            } catch (_: Exception) {
+                onResult?.invoke(cachedAvailableUpdate)
+            } finally {
+                silentCheckInFlight = false
+            }
+        }.start()
+    }
+
+    // Manual, optional tap-to-update check — runs when the user taps "Check for Updates"
+    fun checkForForceUpdate(
+        activity: Activity,
+        showUpToDateToast: Boolean = false,
+        onChecked: ((UpdateInfo?) -> Unit)? = null
+    ) {
         if (showUpToDateToast) {
             Toast.makeText(activity, "Checking for updates...", Toast.LENGTH_SHORT).show()
         }
@@ -1022,8 +1075,11 @@ object ForceUpdater {
                 val json = JSONObject(conn.inputStream.bufferedReader().readText())
                 val latestTag = json.optString("tag_name").removePrefix("v").trim()
                 if (latestTag.isBlank() || !isNewerVersion(latestTag, CURRENT_VERSION)) {
-                    if (showUpToDateToast) {
-                        activity.runOnUiThread {
+                    lastSilentCheckMs = System.currentTimeMillis()
+                    cachedAvailableUpdate = null
+                    activity.runOnUiThread {
+                        onChecked?.invoke(null)
+                        if (showUpToDateToast) {
                             Toast.makeText(activity, "SmartComm v$CURRENT_VERSION is up to date", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -1049,18 +1105,13 @@ object ForceUpdater {
                     return@Thread
                 }
 
+                val info = UpdateInfo(version = latestTag, apkUrl = apkUrl)
+                lastSilentCheckMs = System.currentTimeMillis()
+                cachedAvailableUpdate = info
+
                 activity.runOnUiThread {
-                    if (!activity.isFinishing && !activity.isDestroyed) {
-                        AlertDialog.Builder(activity)
-                            .setTitle("Update Available (v$latestTag)")
-                            .setMessage("SmartComm v$latestTag is ready. Tapping Update Now opens your browser to download SmartComm.apk safely.")
-                            .setCancelable(true)
-                            .setPositiveButton("Update Now") { _, _ ->
-                                openDownloadInBrowser(activity, apkUrl)
-                            }
-                            .setNegativeButton("Later", null)
-                            .show()
-                    }
+                    onChecked?.invoke(info)
+                    showUpdateDialog(activity, info)
                 }
             } catch (_: Exception) {
                 if (showUpToDateToast) {
@@ -1070,6 +1121,46 @@ object ForceUpdater {
                 }
             }
         }.start()
+    }
+
+    fun showUpdateDialog(activity: Activity, info: UpdateInfo) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        AlertDialog.Builder(activity)
+            .setTitle("New Update Available (v${info.version})")
+            .setMessage("SmartComm v${info.version} is ready. Tapping Update Now opens your browser to download SmartComm.apk safely.")
+            .setCancelable(true)
+            .setPositiveButton("Update Now") { _, _ ->
+                openDownloadInBrowser(activity, info.apkUrl)
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun fetchLatestVerifiedUpdateSync(): UpdateInfo? {
+        val conn = URL(RELEASES_API).openConnection() as HttpURLConnection
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        conn.connectTimeout = 6000
+        conn.readTimeout = 6000
+        if (conn.responseCode != 200) return cachedAvailableUpdate
+
+        val json = JSONObject(conn.inputStream.bufferedReader().readText())
+        val latestTag = json.optString("tag_name").removePrefix("v").trim()
+        if (latestTag.isBlank() || !isNewerVersion(latestTag, CURRENT_VERSION)) {
+            return null
+        }
+
+        val assets = json.optJSONArray("assets") ?: return null
+        var apkUrl = ""
+        var shaUrl = ""
+        for (i in 0 until assets.length()) {
+            val asset = assets.getJSONObject(i)
+            val name = asset.optString("name")
+            val dlUrl = asset.optString("browser_download_url")
+            if (name.endsWith(".apk")) apkUrl = dlUrl
+            if (name.endsWith(".sha256")) shaUrl = dlUrl
+        }
+        if (!isAllowedUpdateUrl(apkUrl) || !isAllowedUpdateUrl(shaUrl)) return null
+        return UpdateInfo(version = latestTag, apkUrl = apkUrl)
     }
 
     private fun isNewerVersion(candidate: String, current: String): Boolean {
