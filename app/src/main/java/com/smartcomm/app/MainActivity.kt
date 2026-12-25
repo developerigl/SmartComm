@@ -1546,6 +1546,41 @@ class MainActivity : AppCompatActivity() {
                 }
     }
 
+    private fun showSnoozePickerDialog(thread: ContactThread) {
+        val options = arrayOf(
+            "Snooze for 15 minutes",
+            "Snooze for 1 hour",
+            "Snooze for 3 hours",
+            "Snooze until Tomorrow 8:00 AM"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Snooze ${thread.displayName}")
+            .setItems(options) { _, which ->
+                val now = System.currentTimeMillis()
+                val wakeAt = when (which) {
+                    0 -> now + 15L * 60L * 1000L
+                    1 -> now + 60L * 60L * 1000L
+                    2 -> now + 3L * 60L * 60L * 1000L
+                    else -> {
+                        Calendar.getInstance().apply {
+                            add(Calendar.DAY_OF_YEAR, 1)
+                            set(Calendar.HOUR_OF_DAY, 8)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                    }
+                }
+                MessageStore.snoozeThread(this, thread.displayNumber, thread.displayName, wakeAt)
+                cachedChatModels = null
+                messagesDirty = true
+                Toast.makeText(this, "Conversation snoozed (${formatSnoozeLabel(wakeAt)})", Toast.LENGTH_LONG).show()
+                renderMessagesTab(forceRebuild = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun showConversationOptionsDialog(model: ThreadUiModel) {
         val thread = model.thread
         val currentMode = MessageNotifications.getAlertMode(this, thread.displayNumber)
