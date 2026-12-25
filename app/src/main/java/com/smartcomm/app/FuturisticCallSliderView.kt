@@ -251,7 +251,7 @@ class FuturisticCallSliderView(
         trackBorderPaint.shader = LinearGradient(
             trackRect.left, cy, trackRect.right, cy,
             intArrayOf(
-                Color.argb((150 + 105 * leftBias).toInt(), 251, 113, 133),
+                Color.argb((155 + 100 * leftBias).toInt(), 220, 38, 38),
                 Color.argb(120, 186, 230, 253),
                 Color.argb((150 + 105 * rightBias).toInt(), 45, 212, 191)
             ),
@@ -278,7 +278,7 @@ class FuturisticCallSliderView(
 
         // 3. Active Energy Beam when sliding
         if (abs(dragFraction) > 0.03f) {
-            val beamColor = if (dragFraction > 0f) Color.rgb(45, 212, 191) else Color.rgb(251, 113, 133)
+            val beamColor = if (dragFraction > 0f) Color.rgb(45, 212, 191) else Color.rgb(220, 38, 38)
             val beamAlpha = (60 + 145 * abs(dragFraction)).toInt().coerceIn(0, 220)
             glowPaint.shader = LinearGradient(
                 cx, cy, orbX, cy,
@@ -321,7 +321,7 @@ class FuturisticCallSliderView(
         orbitPaint.pathEffect = null
         orbitPaint.color = Color.argb(215, 56, 189, 248) // Ice Cyan Arc
         canvas.drawArc(orbitRect, -40f, 130f, false, orbitPaint)
-        orbitPaint.color = Color.argb(215, 251, 113, 133) // Blossom Coral Arc
+        orbitPaint.color = Color.argb(225, 251, 191, 36) // Warm Christmas Gold Arc
         canvas.drawArc(orbitRect, 140f, 130f, false, orbitPaint)
         canvas.restore()
 
@@ -330,7 +330,7 @@ class FuturisticCallSliderView(
             val rippleR = orbR + dpF(22f) * pulsePhase
             val rippleA = ((1f - pulsePhase) * 95f).toInt().coerceIn(0, 100)
             orbitPaint.pathEffect = DashPathEffect(floatArrayOf(dpF(6f), dpF(6f)), 0f)
-            orbitPaint.color = Color.argb(rippleA, 249, 168, 212)
+            orbitPaint.color = Color.argb(rippleA, 251, 191, 36)
             canvas.drawCircle(orbX, cy, rippleR, orbitPaint)
             orbitPaint.pathEffect = null
         }
@@ -342,13 +342,13 @@ class FuturisticCallSliderView(
                 Color.parseColor("#E0F7FF"),
                 when {
                     rightBias > 0.20f -> Color.parseColor("#14B8A6")
-                    leftBias > 0.20f -> Color.parseColor("#F43F5E")
+                    leftBias > 0.20f -> Color.parseColor("#DC2626")
                     else -> Color.parseColor("#38BDF8")
                 },
                 when {
                     rightBias > 0.20f -> Color.parseColor("#0F5E55")
-                    leftBias > 0.20f -> Color.parseColor("#881337")
-                    else -> Color.parseColor("#BE185D")
+                    leftBias > 0.20f -> Color.parseColor("#7F1D1D")
+                    else -> Color.parseColor("#B45309")
                 }
             ),
             floatArrayOf(0f, 0.45f, 1f),
@@ -368,7 +368,7 @@ class FuturisticCallSliderView(
         }
         subTextPaint.color = when {
             rightBias >= 0.78f -> Color.parseColor("#5EEAD4")
-            leftBias >= 0.78f -> Color.parseColor("#FDA4AF")
+            leftBias >= 0.78f -> Color.parseColor("#FCA5A5")
             else -> Color.parseColor("#94A3B8")
         }
         canvas.drawText(hintText, cx, height - dpF(6f), subTextPaint)

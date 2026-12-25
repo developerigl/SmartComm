@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -308,13 +307,9 @@ class MainActivity : AppCompatActivity() {
                 handleExternalIntent(intent)
             }
             refreshCurrentTab()
-            ForceUpdater.checkSilentlyForBanner(this) { info ->
-                if (info != null) {
-                    mainHandler.post {
-                        if (!isFinishing && !isDestroyed && activeTab == ActiveTab.SECURITY) {
-                            renderSecurityTab()
-                        }
-                    }
+            ForceUpdater.maybeCheckForBannerUpdateAsync(this) { banner ->
+                if (banner != null && activeTab == ActiveTab.SECURITY && !isFinishing && !isDestroyed) {
+                    runOnUiThread { renderSecurityTab() }
                 }
             }
         }
@@ -405,12 +400,12 @@ class MainActivity : AppCompatActivity() {
     private fun updateHeaderOnlineBadge() {
         val online = MediaRelayHelper.isDataAvailable(this)
         tvHeaderOnlinePill.text = if (online) "● Online" else "○ Offline"
-        tvHeaderOnlinePill.setTextColor(Color.parseColor(if (online) "#6EE7B7" else "#FDA4AF"))
+        tvHeaderOnlinePill.setTextColor(Color.parseColor(if (online) "#6EE7B7" else "#FCA5A5"))
         tvHeaderOnlinePill.background = UiHelpers.makeRoundedDrawable(
             this,
             Color.parseColor(if (online) "#0D2B22" else "#2E151B"),
             16,
-            Color.parseColor(if (online) "#10B981" else "#FB7185")
+            Color.parseColor(if (online) "#10B981" else "#DC2626")
         )
     }
 
@@ -874,7 +869,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(if (selected) Color.WHITE else Color.parseColor("#C5CEDB"))
                 background = UiHelpers.makeRoundedDrawable(
                     this@MainActivity,
-                    if (selected) Color.parseColor("#1D6BFF") else Color.parseColor("#1C212A"),
+                    if (selected) Color.parseColor("#0284C7") else Color.parseColor(ChristmasTheme.CARD_DARK),
                     20
                 )
                 setPadding(
@@ -1070,7 +1065,7 @@ class MainActivity : AppCompatActivity() {
                 for ((label, mode, highlight) in pills) {
                     val selected = (msgFilter == mode)
                     val bgHex = when {
-                        selected -> ChristmasTheme.BLOSSOM_CORAL
+                        selected -> ChristmasTheme.HOLLY_DARK
                         highlight -> "#1C2E4A"
                         else -> ChristmasTheme.CARD_DARK
                     }
@@ -1132,7 +1127,7 @@ class MainActivity : AppCompatActivity() {
 
                     val cardBg = if (isUnread) Color.parseColor(ChristmasTheme.CARD_DARK_UNREAD) else Color.parseColor(ChristmasTheme.CARD_DARK)
                     val cardStroke = when {
-                        isUnread -> Color.parseColor(ChristmasTheme.BLOSSOM_PINK)
+                        isUnread -> Color.parseColor(ChristmasTheme.ICE_CYAN)
                         isSnoozed -> Color.parseColor("#D97706")
                         else -> Color.parseColor(ChristmasTheme.CARD_STROKE)
                     }
@@ -1870,8 +1865,8 @@ class MainActivity : AppCompatActivity() {
         val snowOn = ChristmasTheme.isSnowfallEnabled(this)
         llMainList.addView(
             createDarkButton(
-                "❄ Christmas Blossom Snowfall: ${if (snowOn) "ON" else "OFF"}",
-                if (snowOn) "#1B3B4B" else "#1E2530"
+                "❄ Christmas Snowfall: ${if (snowOn) "ON" else "OFF"}",
+                if (snowOn) "#144535" else "#1E2530"
             ) {
                 val next = !ChristmasTheme.isSnowfallEnabled(this)
                 ChristmasTheme.setSnowfallEnabled(this, next)
@@ -1886,7 +1881,7 @@ class MainActivity : AppCompatActivity() {
         llMainList.addView(
             createDarkButton(
                 "🎅 Incoming Call Santa Sleigh & Laugh: ${if (santaOn) "ON" else "OFF"}",
-                if (santaOn) "#3B1D2E" else "#1E2530"
+                if (santaOn) "#7F1D1D" else "#1E2530"
             ) {
                 val next = !ChristmasTheme.isSantaFlightEnabled(this)
                 ChristmasTheme.setSantaFlightEnabled(this, next)
@@ -1895,20 +1890,20 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // 8. Check for Updates (Manual Tap-to-Update) + Attached "New Update Available" Block
-        val availUpdate = ForceUpdater.cachedAvailableUpdate
-        val updateGroup = LinearLayout(this).apply {
+        // 8. Check for Updates + Directly Attached "New Update Available" Banner (Zero Gap When Active)
+        val availableUpdate = ForceUpdater.getAvailableBannerUpdate(this)
+
+        val updateUnit = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(0, 0, 0, UiHelpers.dp(this@MainActivity, 10))
+                setMargins(0, 0, 0, UiHelpers.dp(this@MainActivity, 12))
             }
         }
 
-        val radiusPx = UiHelpers.dp(this, 15).toFloat()
-        val btnCheckUpdate = TextView(this).apply {
+        val checkBtn = TextView(this).apply {
             text = "Check for Updates (v${ForceUpdater.CURRENT_VERSION})"
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -1919,20 +1914,16 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            background = if (availUpdate != null) {
-                GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
+            if (availableUpdate != null) {
+                val rPx = UiHelpers.dp(this@MainActivity, 15).toFloat()
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                     setColor(Color.parseColor(ChristmasTheme.CARD_DARK))
                     setStroke(UiHelpers.dp(this@MainActivity, 1), Color.parseColor(ChristmasTheme.CARD_STROKE))
-                    cornerRadii = floatArrayOf(
-                        radiusPx, radiusPx,
-                        radiusPx, radiusPx,
-                        0f, 0f,
-                        0f, 0f
-                    )
+                    cornerRadii = floatArrayOf(rPx, rPx, rPx, rPx, 0f, 0f, 0f, 0f)
                 }
             } else {
-                SnowCapCardDrawable(
+                background = SnowCapCardDrawable(
                     this@MainActivity,
                     fillColor = Color.parseColor(ChristmasTheme.CARD_DARK),
                     strokeColor = Color.parseColor(ChristmasTheme.CARD_STROKE),
@@ -1942,18 +1933,25 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 ForceUpdater.checkForForceUpdate(this@MainActivity, showUpToDateToast = true) {
-                    if (!isFinishing && !isDestroyed && activeTab == ActiveTab.SECURITY) {
+                    if (activeTab == ActiveTab.SECURITY && !isFinishing && !isDestroyed) {
                         renderSecurityTab()
                     }
                 }
             }
         }
-        updateGroup.addView(btnCheckUpdate)
+        updateUnit.addView(checkBtn)
 
-        if (availUpdate != null) {
+        if (availableUpdate != null) {
+            val rPx = UiHelpers.dp(this@MainActivity, 15).toFloat()
             val attachedBanner = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    setColor(Color.parseColor("#0D4A36"))
+                    setStroke(UiHelpers.dp(this@MainActivity, 1), Color.parseColor(ChristmasTheme.WARM_GOLD))
+                    cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, rPx, rPx, rPx, rPx)
+                }
                 val hp = UiHelpers.dp(this@MainActivity, 14)
                 val vp = UiHelpers.dp(this@MainActivity, 11)
                 setPadding(hp, vp, hp, vp)
@@ -1961,50 +1959,35 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    setColor(Color.parseColor("#0D2B22"))
-                    setStroke(UiHelpers.dp(this@MainActivity, 1), Color.parseColor(ChristmasTheme.HOLLY_EMERALD))
-                    cornerRadii = floatArrayOf(
-                        0f, 0f,
-                        0f, 0f,
-                        radiusPx, radiusPx,
-                        radiusPx, radiusPx
-                    )
-                }
                 setOnClickListener {
-                    ForceUpdater.showUpdateDialog(this@MainActivity, availUpdate)
+                    ForceUpdater.promptInstallBannerUpdate(this@MainActivity, availableUpdate)
                 }
             }
             attachedBanner.addView(TextView(this).apply {
-                text = "✨ New Update Available (v${availUpdate.version})"
-                setTextColor(Color.parseColor("#6EE7B7"))
+                text = "★ New Update Available (v${availableUpdate.versionTag})"
+                setTextColor(Color.parseColor(ChristmasTheme.GOLD_SOFT))
                 textSize = 13.5f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
             })
             attachedBanner.addView(TextView(this).apply {
-                text = "A better version of SmartComm is ready • Tap to update"
-                setTextColor(Color.parseColor("#D1FAE5"))
+                text = "Tap here to download & install directly inside SmartComm"
+                setTextColor(Color.parseColor("#E2F1FF"))
                 textSize = 11.5f
                 gravity = Gravity.CENTER
-                setPadding(0, UiHelpers.dp(this@MainActivity, 3), 0, 0)
+                setPadding(0, UiHelpers.dp(this@MainActivity, 2), 0, 0)
             })
-            updateGroup.addView(attachedBanner)
-        } else {
-            // Silently check in background when Security opens; if a new release is detected, attach the banner
-            ForceUpdater.checkSilentlyForBanner(this) { found ->
-                if (found != null) {
-                    mainHandler.post {
-                        if (!isFinishing && !isDestroyed && activeTab == ActiveTab.SECURITY) {
-                            renderSecurityTab()
-                        }
-                    }
-                }
-            }
+            updateUnit.addView(attachedBanner)
         }
 
-        llMainList.addView(updateGroup)
+        llMainList.addView(updateUnit)
+
+        // Quietly run same-day / 7-day update banner check if due
+        ForceUpdater.maybeCheckForBannerUpdateAsync(this) { found ->
+            if (found != null && found.versionTag != availableUpdate?.versionTag && activeTab == ActiveTab.SECURITY && !isFinishing && !isDestroyed) {
+                runOnUiThread { renderSecurityTab() }
+            }
+        }
     }
 
     private fun openNotificationSettings() {
@@ -2437,9 +2420,9 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             background = UiHelpers.makeRoundedDrawable(
                 this@MainActivity,
-                Color.parseColor("#1D2A40"),
+                Color.parseColor("#142638"),
                 14,
-                Color.parseColor(ChristmasTheme.BLOSSOM_PINK)
+                Color.parseColor(ChristmasTheme.ICE_CYAN)
             )
             layoutParams = LinearLayout.LayoutParams(
                 UiHelpers.dp(this@MainActivity, 36),
@@ -2713,9 +2696,9 @@ class MainActivity : AppCompatActivity() {
             setImageDrawable(BlossomIconDrawable(this@MainActivity, BlossomIconType.DIALPAD, Color.WHITE))
             background = UiHelpers.makeRoundedDrawable(
                 this@MainActivity,
-                Color.parseColor(ChristmasTheme.BLOSSOM_CORAL),
+                Color.parseColor(ChristmasTheme.HOLLY_EMERALD),
                 20,
-                Color.parseColor("#FBCFE8")
+                Color.parseColor(ChristmasTheme.WARM_GOLD)
             )
             val pad = UiHelpers.dp(this@MainActivity, 12)
             setPadding(pad, pad, pad, pad)

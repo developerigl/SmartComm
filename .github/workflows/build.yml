@@ -34,6 +34,23 @@ jobs:
           echo "/tmp/gradle-dist/gradle-8.9/bin" >> "$GITHUB_PATH"
           rm -f /tmp/gradle-8.9-bin.zip
 
+      - name: Bundle Real CC0 Human Santa Laugh Audio
+        run: |
+          mkdir -p app/src/main/res/raw
+          if [ ! -s app/src/main/res/raw/santa_laugh.mp3 ]; then
+            for URL in \
+              "https://bigsoundbank.com/UPLOAD/mp3/2077.mp3" \
+              "https://bigsoundbank.com/UPLOAD/mp3/2075.mp3" \
+              "https://bigsoundbank.com/UPLOAD/mp3/1961.mp3"; do
+              echo "Downloading verified CC0 Santa laugh audio: $URL"
+              if curl -fsSL -A "Mozilla/5.0" --connect-timeout 15 --max-time 30 "$URL" -o app/src/main/res/raw/santa_laugh.mp3 && [ "$(wc -c < app/src/main/res/raw/santa_laugh.mp3)" -gt 10000 ]; then
+                echo "Bundled real Santa laugh audio ($(wc -c < app/src/main/res/raw/santa_laugh.mp3) bytes)"
+                break
+              fi
+              rm -f app/src/main/res/raw/santa_laugh.mp3
+            done
+          fi
+
       - name: Decode Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}

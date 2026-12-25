@@ -10,6 +10,7 @@ import androidx.core.app.NotificationCompat
 import androidx.work.workDataOf
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -17,6 +18,10 @@ import android.os.Looper
 import android.provider.Settings
 import android.provider.Telephony
 import android.widget.Toast
+import android.widget.TextView
+import android.widget.ProgressBar
+import android.widget.LinearLayout
+import android.graphics.Color
 import androidx.core.content.FileProvider
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -995,68 +1000,203 @@ class GroupSchedulerWorker(appContext: Context, params: WorkerParameters) :
     }
 }
 
-data class UpdateInfo(
-    val version: String,
-    val apkUrl: String
+data class CachedUpdateBanner(
+    val versionTag: String,
+    val apkUrl: String,
+    val shaUrl: String
 )
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.6.4"
+    const val CURRENT_VERSION = "2.6.5"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
-    private const val SILENT_CHECK_INTERVAL_MS = 10L * 60L * 1000L
+
+    private const val PREFS_UPDATE = "smartcomm_update_banner_prefs"
+    private const val KEY_TRACKED_VERSION = "tracked_version"
+    private const val KEY_INSTALLED_AT_MS = "installed_at_ms"
+    private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+    private const val KEY_CACHED_TAG = "cached_latest_tag"
+    private const val KEY_CACHED_APK_URL = "cached_apk_url"
+    private const val KEY_CACHED_SHA_URL = "cached_sha_url"
+    private const val KEY_CACHED_ETAG = "cached_etag"
+
+    private const val SAME_DAY_THROTTLE_MS = 15L * 60L * 1000L // Polite 15-min spacing on same day
+    private const val WEEKLY_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L // Once every 7 days after install day
 
     @Volatile
-    var cachedAvailableUpdate: UpdateInfo? = null
-        private set
+    private var autoCheckInFlight = false
 
-    @Volatile
-    private var lastSilentCheckMs: Long = 0L
+    private fun resolveInstallOrUpdateTimeMs(context: Context): Long {
+        val prefs = context.getSharedPreferences(PREFS_UPDATE, Context.MODE_PRIVATE)
+        val tracked = prefs.getString(KEY_TRACKED_VERSION, "").orEmpty()
+        var installedAt = prefs.getLong(KEY_INSTALLED_AT_MS, 0L)
 
-    @Volatile
-    private var silentCheckInFlight: Boolean = false
+        val pkgLastUpdate = try {
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            pi.lastUpdateTime
+        } catch (_: Exception) {
+            0L
+        }
 
-    // Lightweight background check used solely to display the attached "New Update Available" block.
-    // Never forces an update or blocks app usage.
-    fun checkSilentlyForBanner(
-        context: Context,
-        forceNetwork: Boolean = false,
-        onResult: ((UpdateInfo?) -> Unit)? = null
-    ) {
+        if (tracked != CURRENT_VERSION || installedAt <= 0L) {
+            installedAt = if (pkgLastUpdate > 0L) pkgLastUpdate else System.currentTimeMillis()
+            prefs.edit()
+                .putString(KEY_TRACKED_VERSION, CURRENT_VERSION)
+                .putLong(KEY_INSTALLED_AT_MS, installedAt)
+                .putLong(KEY_LAST_AUTO_CHECK_MS, 0L)
+                .remove(KEY_CACHED_TAG)
+                .remove(KEY_CACHED_APK_URL)
+                .remove(KEY_CACHED_SHA_URL)
+                .remove(KEY_CACHED_ETAG)
+                .apply()
+        }
+        return installedAt
+    }
+
+    private fun isSameLocalCalendarDay(tsA: Long, tsB: Long): Boolean {
+        val calA = java.util.Calendar.getInstance().apply { timeInMillis = tsA }
+        val calB = java.util.Calendar.getInstance().apply { timeInMillis = tsB }
+        return calA.get(java.util.Calendar.YEAR) == calB.get(java.util.Calendar.YEAR) &&
+            calA.get(java.util.Calendar.DAY_OF_YEAR) == calB.get(java.util.Calendar.DAY_OF_YEAR)
+    }
+
+    /**
+     * Smart legitimate schedule for the attached Security-tab update banner:
+     * - Active on the SAME calendar day this version was installed/updated (catches same-day admin modifications/hotfixes)
+     * - Otherwise active strictly once every 7 days.
+     */
+    fun shouldRunScheduledBannerCheck(context: Context): Boolean {
         val now = System.currentTimeMillis()
-        if (!forceNetwork && lastSilentCheckMs > 0L && (now - lastSilentCheckMs) < SILENT_CHECK_INTERVAL_MS) {
-            onResult?.invoke(cachedAvailableUpdate)
-            return
+        val installedAt = resolveInstallOrUpdateTimeMs(context)
+        val lastCheck = context.getSharedPreferences(PREFS_UPDATE, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
+
+        if (isSameLocalCalendarDay(installedAt, now)) {
+            return (now - lastCheck) >= SAME_DAY_THROTTLE_MS
         }
-        if (!MediaRelayHelper.isDataAvailable(context)) {
-            onResult?.invoke(cachedAvailableUpdate)
-            return
+        return (now - lastCheck) >= WEEKLY_INTERVAL_MS
+    }
+
+    fun getAvailableBannerUpdate(context: Context): CachedUpdateBanner? {
+        resolveInstallOrUpdateTimeMs(context)
+        val prefs = context.getSharedPreferences(PREFS_UPDATE, Context.MODE_PRIVATE)
+        val tag = prefs.getString(KEY_CACHED_TAG, "").orEmpty().trim()
+        val apk = prefs.getString(KEY_CACHED_APK_URL, "").orEmpty().trim()
+        val sha = prefs.getString(KEY_CACHED_SHA_URL, "").orEmpty().trim()
+
+        if (tag.isBlank() || !isNewerVersion(tag, CURRENT_VERSION) || !isAllowedUpdateUrl(apk)) {
+            if (tag.isNotBlank()) {
+                clearCachedBanner(context)
+            }
+            return null
         }
-        if (silentCheckInFlight) return
-        silentCheckInFlight = true
+        return CachedUpdateBanner(tag, apk, sha)
+    }
+
+    private fun saveCachedBanner(context: Context, tag: String, apkUrl: String, shaUrl: String) {
+        context.getSharedPreferences(PREFS_UPDATE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_CACHED_TAG, tag)
+            .putString(KEY_CACHED_APK_URL, apkUrl)
+            .putString(KEY_CACHED_SHA_URL, shaUrl)
+            .apply()
+    }
+
+    private fun clearCachedBanner(context: Context) {
+        context.getSharedPreferences(PREFS_UPDATE, Context.MODE_PRIVATE).edit()
+            .remove(KEY_CACHED_TAG)
+            .remove(KEY_CACHED_APK_URL)
+            .remove(KEY_CACHED_SHA_URL)
+            .apply()
+    }
+
+    /**
+     * Silent background banner checker following the same-day / 7-day rule.
+     * NEVER forces an update or pops up an unrequested dialog — only updates the attached banner below Check for Updates.
+     */
+    fun maybeCheckForBannerUpdateAsync(
+        context: Context,
+        onStateChanged: ((CachedUpdateBanner?) -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext
+        if (!MediaRelayHelper.isDataAvailable(appCtx)) return
+        if (!shouldRunScheduledBannerCheck(appCtx)) return
+        if (autoCheckInFlight) return
+        autoCheckInFlight = true
 
         Thread {
             try {
-                val info = fetchLatestVerifiedUpdateSync()
-                lastSilentCheckMs = System.currentTimeMillis()
-                cachedAvailableUpdate = info
-                onResult?.invoke(info)
+                val prefs = appCtx.getSharedPreferences(PREFS_UPDATE, Context.MODE_PRIVATE)
+                val prevEtag = prefs.getString(KEY_CACHED_ETAG, "").orEmpty().trim()
+
+                val conn = URL(RELEASES_API).openConnection() as HttpURLConnection
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                if (prevEtag.isNotBlank()) {
+                    conn.setRequestProperty("If-None-Match", prevEtag)
+                }
+                conn.connectTimeout = 6000
+                conn.readTimeout = 6000
+
+                val code = conn.responseCode
+                prefs.edit().putLong(KEY_LAST_AUTO_CHECK_MS, System.currentTimeMillis()).apply()
+
+                if (code == 304) {
+                    // Nothing changed on GitHub since last check — preserve current cached banner state
+                    onStateChanged?.invoke(getAvailableBannerUpdate(appCtx))
+                    return@Thread
+                }
+                if (code != 200) return@Thread
+
+                val newEtag = conn.getHeaderField("ETag").orEmpty().trim()
+                if (newEtag.isNotBlank()) {
+                    prefs.edit().putString(KEY_CACHED_ETAG, newEtag).apply()
+                }
+
+                val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                val parsed = parseReleaseJson(json)
+                if (parsed != null) {
+                    saveCachedBanner(appCtx, parsed.versionTag, parsed.apkUrl, parsed.shaUrl)
+                    onStateChanged?.invoke(parsed)
+                } else {
+                    clearCachedBanner(appCtx)
+                    onStateChanged?.invoke(null)
+                }
             } catch (_: Exception) {
-                onResult?.invoke(cachedAvailableUpdate)
             } finally {
-                silentCheckInFlight = false
+                autoCheckInFlight = false
             }
         }.start()
     }
 
-    // Manual, optional tap-to-update check — runs when the user taps "Check for Updates"
+    fun promptInstallBannerUpdate(activity: Activity, banner: CachedUpdateBanner) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        AlertDialog.Builder(activity)
+            .setTitle("New Update Available (v${banner.versionTag})")
+            .setMessage("SmartComm v${banner.versionTag} is ready to download and install directly inside SmartComm.")
+            .setCancelable(true)
+            .setPositiveButton("Update Now") { _, _ ->
+                downloadVerifyAndInstall(activity, banner.versionTag, banner.apkUrl, banner.shaUrl)
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    // Manual, optional tap-to-update check — always runs immediately when user taps "Check for Updates"
     fun checkForForceUpdate(
         activity: Activity,
         showUpToDateToast: Boolean = false,
-        onChecked: ((UpdateInfo?) -> Unit)? = null
+        onBannerUpdated: (() -> Unit)? = null
     ) {
         if (showUpToDateToast) {
             Toast.makeText(activity, "Checking for updates...", Toast.LENGTH_SHORT).show()
         }
+        val appCtx = activity.applicationContext
         Thread {
             try {
                 val conn = URL(RELEASES_API).openConnection() as HttpURLConnection
@@ -1072,13 +1212,19 @@ object ForceUpdater {
                     return@Thread
                 }
 
+                val prefs = appCtx.getSharedPreferences(PREFS_UPDATE, Context.MODE_PRIVATE)
+                prefs.edit().putLong(KEY_LAST_AUTO_CHECK_MS, System.currentTimeMillis()).apply()
+                val newEtag = conn.getHeaderField("ETag").orEmpty().trim()
+                if (newEtag.isNotBlank()) {
+                    prefs.edit().putString(KEY_CACHED_ETAG, newEtag).apply()
+                }
+
                 val json = JSONObject(conn.inputStream.bufferedReader().readText())
                 val latestTag = json.optString("tag_name").removePrefix("v").trim()
                 if (latestTag.isBlank() || !isNewerVersion(latestTag, CURRENT_VERSION)) {
-                    lastSilentCheckMs = System.currentTimeMillis()
-                    cachedAvailableUpdate = null
+                    clearCachedBanner(appCtx)
                     activity.runOnUiThread {
-                        onChecked?.invoke(null)
+                        onBannerUpdated?.invoke()
                         if (showUpToDateToast) {
                             Toast.makeText(activity, "SmartComm v$CURRENT_VERSION is up to date", Toast.LENGTH_SHORT).show()
                         }
@@ -1086,18 +1232,8 @@ object ForceUpdater {
                     return@Thread
                 }
 
-                val assets = json.optJSONArray("assets") ?: return@Thread
-                var apkUrl = ""
-                var shaUrl = ""
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val name = asset.optString("name")
-                    val dlUrl = asset.optString("browser_download_url")
-                    if (name.endsWith(".apk")) apkUrl = dlUrl
-                    if (name.endsWith(".sha256")) shaUrl = dlUrl
-                }
-                if (!isAllowedUpdateUrl(apkUrl)) return@Thread
-                if (!isAllowedUpdateUrl(shaUrl)) {
+                val parsed = parseReleaseJson(json)
+                if (parsed == null) {
                     showBlockedDialog(
                         activity,
                         "Update v$latestTag could not be verified and was blocked."
@@ -1105,13 +1241,10 @@ object ForceUpdater {
                     return@Thread
                 }
 
-                val info = UpdateInfo(version = latestTag, apkUrl = apkUrl)
-                lastSilentCheckMs = System.currentTimeMillis()
-                cachedAvailableUpdate = info
-
+                saveCachedBanner(appCtx, parsed.versionTag, parsed.apkUrl, parsed.shaUrl)
                 activity.runOnUiThread {
-                    onChecked?.invoke(info)
-                    showUpdateDialog(activity, info)
+                    onBannerUpdated?.invoke()
+                    promptInstallBannerUpdate(activity, parsed)
                 }
             } catch (_: Exception) {
                 if (showUpToDateToast) {
@@ -1123,31 +1256,9 @@ object ForceUpdater {
         }.start()
     }
 
-    fun showUpdateDialog(activity: Activity, info: UpdateInfo) {
-        if (activity.isFinishing || activity.isDestroyed) return
-        AlertDialog.Builder(activity)
-            .setTitle("New Update Available (v${info.version})")
-            .setMessage("SmartComm v${info.version} is ready. Tapping Update Now opens your browser to download SmartComm.apk safely.")
-            .setCancelable(true)
-            .setPositiveButton("Update Now") { _, _ ->
-                openDownloadInBrowser(activity, info.apkUrl)
-            }
-            .setNegativeButton("Later", null)
-            .show()
-    }
-
-    private fun fetchLatestVerifiedUpdateSync(): UpdateInfo? {
-        val conn = URL(RELEASES_API).openConnection() as HttpURLConnection
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.connectTimeout = 6000
-        conn.readTimeout = 6000
-        if (conn.responseCode != 200) return cachedAvailableUpdate
-
-        val json = JSONObject(conn.inputStream.bufferedReader().readText())
+    private fun parseReleaseJson(json: JSONObject): CachedUpdateBanner? {
         val latestTag = json.optString("tag_name").removePrefix("v").trim()
-        if (latestTag.isBlank() || !isNewerVersion(latestTag, CURRENT_VERSION)) {
-            return null
-        }
+        if (latestTag.isBlank() || !isNewerVersion(latestTag, CURRENT_VERSION)) return null
 
         val assets = json.optJSONArray("assets") ?: return null
         var apkUrl = ""
@@ -1160,7 +1271,7 @@ object ForceUpdater {
             if (name.endsWith(".sha256")) shaUrl = dlUrl
         }
         if (!isAllowedUpdateUrl(apkUrl) || !isAllowedUpdateUrl(shaUrl)) return null
-        return UpdateInfo(version = latestTag, apkUrl = apkUrl)
+        return CachedUpdateBanner(latestTag, apkUrl, shaUrl)
     }
 
     private fun isNewerVersion(candidate: String, current: String): Boolean {
@@ -1190,24 +1301,208 @@ object ForceUpdater {
             url.startsWith("https://objects.githubusercontent.com/")
     }
 
-    private fun openDownloadInBrowser(activity: Activity, apkUrl: String) {
-        if (!isAllowedUpdateUrl(apkUrl)) {
-            showBlockedDialog(activity, "Untrusted update link blocked.")
+    private fun downloadVerifyAndInstall(
+        activity: Activity,
+        versionTag: String,
+        apkUrl: String,
+        shaUrl: String
+    ) {
+        if (!isAllowedUpdateUrl(apkUrl) || !isAllowedUpdateUrl(shaUrl)) {
+            showBlockedDialog(activity, "Update integrity check unavailable. Update blocked.")
             return
         }
-        try {
-            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.startActivity(browserIntent)
-            Toast.makeText(
-                activity,
-                "Downloading SmartComm update in browser — tap the downloaded APK to install",
-                Toast.LENGTH_LONG
-            ).show()
-        } catch (e: Exception) {
-            Toast.makeText(activity, "Could not open browser: ${e.message}", Toast.LENGTH_LONG).show()
+
+        // On Android 8+, ensure "Install unknown apps" is allowed for SmartComm so installer launches smoothly
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(activity)
+                .setTitle("Allow Direct SmartComm Updates")
+                .setMessage("Enable 'Allow from this source' once so SmartComm can download and install updates directly without opening your browser.")
+                .setPositiveButton("Allow Now") { _, _ ->
+                    try {
+                        val i = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${activity.packageName}")
+                        )
+                        activity.startActivity(i)
+                    } catch (_: Exception) {
+                        Toast.makeText(activity, "Enable Install unknown apps for SmartComm in Android Settings", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
         }
+
+        // Build clean Midnight Christmas Frost in-app download progress dialog
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val pad = UiHelpers.dp(activity, 20)
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, UiHelpers.dp(activity, 16), pad, UiHelpers.dp(activity, 10))
+            setBackgroundColor(Color.parseColor(ChristmasTheme.BG_NIGHT))
+        }
+        val tvStatus = TextView(activity).apply {
+            text = "Connecting to SmartComm v$versionTag..."
+            setTextColor(Color.parseColor("#E6F4FF"))
+            textSize = 14f
+        }
+        val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelpers.dp(activity, 14) }
+        }
+        val tvDetail = TextView(activity).apply {
+            text = "Downloading inside SmartComm..."
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelpers.dp(activity, 8) }
+        }
+        box.addView(tvStatus)
+        box.addView(progressBar)
+        box.addView(tvDetail)
+
+        val dlg = AlertDialog.Builder(activity)
+            .setTitle("In-App Update (v$versionTag)")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { d, _ ->
+                cancelled.set(true)
+                d.dismiss()
+            }
+            .create()
+        dlg.show()
+
+        Thread {
+            val outFile = File(activity.externalCacheDir, "smartcomm-update.apk")
+            try {
+                val conn = URL(apkUrl).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 12_000
+                conn.readTimeout = 30_000
+                conn.connect()
+
+                if (conn.responseCode !in 200..299) {
+                    throw RuntimeException("HTTP ${conn.responseCode}")
+                }
+
+                val totalBytes = conn.contentLengthLong
+                var downloaded = 0L
+                val buf = ByteArray(16_384)
+                var lastUiUpdate = 0L
+
+                conn.inputStream.use { input ->
+                    outFile.outputStream().use { output ->
+                        while (true) {
+                            if (cancelled.get()) {
+                                throw InterruptedException("Cancelled")
+                            }
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdate >= 120L) {
+                                lastUiUpdate = now
+                                val dlMb = String.format(java.util.Locale.US, "%.2f MB", downloaded / (1024.0 * 1024.0))
+                                val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
+                                val totalStr = if (totalBytes > 0L) {
+                                    " / " + String.format(java.util.Locale.US, "%.2f MB", totalBytes / (1024.0 * 1024.0))
+                                } else ""
+                                activity.runOnUiThread {
+                                    if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
+                                        if (pct >= 0) {
+                                            progressBar.isIndeterminate = false
+                                            progressBar.progress = pct
+                                            tvStatus.text = "Downloading SmartComm v$versionTag... $pct%"
+                                        } else {
+                                            tvStatus.text = "Downloading SmartComm v$versionTag..."
+                                        }
+                                        tvDetail.text = "$dlMb$totalStr"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (cancelled.get()) {
+                    outFile.delete()
+                    return@Thread
+                }
+
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
+                        progressBar.isIndeterminate = true
+                        tvStatus.text = "Verifying integrity & signature..."
+                        tvDetail.text = "Checking SHA-256 hash and DeveloperIGL certificate"
+                    }
+                }
+
+                val shaConn = URL(shaUrl).openConnection() as HttpURLConnection
+                shaConn.instanceFollowRedirects = true
+                shaConn.connectTimeout = 10_000
+                shaConn.readTimeout = 10_000
+                val expectedHash = shaConn.inputStream.bufferedReader().readText().trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                val actualHash = SecurityVault.sha256File(outFile)
+                if (expectedHash.length != 64 || !expectedHash.equals(actualHash, ignoreCase = true)) {
+                    outFile.delete()
+                    activity.runOnUiThread { if (dlg.isShowing) dlg.dismiss() }
+                    showBlockedDialog(activity, "Update integrity verification failed. File deleted.")
+                    return@Thread
+                }
+
+                if (!SecurityVault.verifyApkSignatureMatchesCurrent(activity, outFile)) {
+                    outFile.delete()
+                    activity.runOnUiThread { if (dlg.isShowing) dlg.dismiss() }
+                    showBlockedDialog(activity, "Signature mismatch. Update blocked.")
+                    return@Thread
+                }
+
+                val apkUri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    outFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+
+                activity.runOnUiThread {
+                    if (dlg.isShowing) dlg.dismiss()
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        AlertDialog.Builder(activity)
+                            .setTitle("Update SmartComm?")
+                            .setMessage("Downloading completed (100%). SmartComm will close to install v$versionTag and let you open it right back up.")
+                            .setCancelable(true)
+                            .setPositiveButton("Install Now") { _, _ ->
+                                try {
+                                    activity.startActivity(installIntent)
+                                } catch (e: Exception) {
+                                    Toast.makeText(activity, "Could not launch installer: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                }
+            } catch (_: InterruptedException) {
+                outFile.delete()
+            } catch (e: Exception) {
+                outFile.delete()
+                activity.runOnUiThread {
+                    if (dlg.isShowing) dlg.dismiss()
+                    Toast.makeText(activity, "Update failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun showBlockedDialog(activity: Activity, reason: String) {

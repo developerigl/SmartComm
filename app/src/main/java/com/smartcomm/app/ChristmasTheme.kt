@@ -26,20 +26,27 @@ import kotlin.random.Random
 object ChristmasTheme {
     private const val PREFS = "smartcomm_christmas_theme"
 
-    const val BG_NIGHT = "#0B121F"
-    const val BG_NIGHT_DEEP = "#080D17"
-    const val CARD_DARK = "#141F30"
-    const val CARD_DARK_UNREAD = "#18283E"
-    const val CARD_STROKE = "#2B3F5E"
+    // Exact Midnight Christmas Frost Palette
+    const val BG_NIGHT = "#0C1824"
+    const val BG_NIGHT_DEEP = "#071019"
+    const val CARD_DARK = "#122233"
+    const val CARD_DARK_UNREAD = "#172D42"
+    const val CARD_STROKE = "#27415C"
     const val FROST_WHITE = "#E6F4FF"
-    const val BLOSSOM_PINK = "#F9A8D4"
-    const val BLOSSOM_CORAL = "#FB7185"
-    const val BLOSSOM_WARM = "#FDA4AF"
     const val HOLLY_EMERALD = "#10B981"
     const val HOLLY_DARK = "#059669"
+    const val PINE_DEEP = "#0D3B2E"
+    const val XMAS_CRIMSON = "#B91C1C"
+    const val XMAS_RED = "#DC2626"
     const val ICE_CYAN = "#38BDF8"
     const val WARM_GOLD = "#FBBF24"
+    const val GOLD_SOFT = "#FCD34D"
     const val TEXT_MUTED = "#94A3B8"
+
+    // Legacy constant aliases mapped to classic gender-neutral Christmas Gold & Evergreen/Crimson
+    const val BLOSSOM_PINK = WARM_GOLD
+    const val BLOSSOM_CORAL = XMAS_CRIMSON
+    const val BLOSSOM_WARM = GOLD_SOFT
 
     fun isSnowfallEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -86,54 +93,98 @@ object ChristmasTheme {
         }
     }
 
-    // Shared helper to paint a crisp 5-petal Cherishing Winter Blossom + optional holly leaves
-    fun drawBlossomFlower(
+    // Crisp 5-point Warm Gold Christmas Star
+    fun drawChristmasStar(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val star = Path()
+        for (i in 0 until 10) {
+            val angle = Math.toRadians(i * 36.0 - 90.0)
+            val r = if (i % 2 == 0) radius else radius * 0.44f
+            val px = cx + (cos(angle) * r).toFloat()
+            val py = cy + (sin(angle) * r).toFloat()
+            if (i == 0) star.moveTo(px, py) else star.lineTo(px, py)
+        }
+        star.close()
+        paint.color = Color.parseColor("#F59E0B")
+        canvas.drawPath(star, paint)
+
+        val inner = Path()
+        for (i in 0 until 10) {
+            val angle = Math.toRadians(i * 36.0 - 90.0)
+            val r = if (i % 2 == 0) radius * 0.72f else radius * 0.30f
+            val px = cx + (cos(angle) * r).toFloat()
+            val py = cy + (sin(angle) * r).toFloat()
+            if (i == 0) inner.moveTo(px, py) else inner.lineTo(px, py)
+        }
+        inner.close()
+        paint.color = Color.parseColor("#FEF08A")
+        canvas.drawPath(inner, paint)
+    }
+
+    // Crisp Evergreen Holly Leaves + 3 Glossy Red Christmas Berries (or Golden Christmas Star when compact)
+    fun drawChristmasOrnament(
         canvas: Canvas,
         cx: Float,
         cy: Float,
         radius: Float,
         withHolly: Boolean = false
     ) {
+        if (!withHolly) {
+            drawChristmasStar(canvas, cx, cy, radius * 1.05f)
+            return
+        }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        if (withHolly) {
-            paint.color = Color.parseColor(HOLLY_EMERALD)
-            val leaf1 = Path().apply {
-                moveTo(cx, cy)
-                quadTo(cx + radius * 1.4f, cy - radius * 1.3f, cx + radius * 2.2f, cy - radius * 0.5f)
-                quadTo(cx + radius * 1.2f, cy + radius * 0.3f, cx, cy)
-            }
-            canvas.drawPath(leaf1, paint)
-            paint.color = Color.parseColor(HOLLY_DARK)
-            val leaf2 = Path().apply {
-                moveTo(cx, cy)
-                quadTo(cx - radius * 1.4f, cy + radius * 0.4f, cx - radius * 1.9f, cy + radius * 1.3f)
-                quadTo(cx - radius * 0.6f, cy + radius * 1.3f, cx, cy)
-            }
-            canvas.drawPath(leaf2, paint)
-            paint.color = Color.parseColor("#34D399")
-            val leaf3 = Path().apply {
-                moveTo(cx, cy)
-                quadTo(cx + radius * 0.9f, cy + radius * 1.2f, cx + radius * 1.8f, cy + radius * 1.5f)
-                quadTo(cx + radius * 0.6f, cy + radius * 1.8f, cx, cy)
-            }
-            canvas.drawPath(leaf3, paint)
+        // Evergreen holly leaves
+        paint.color = Color.parseColor(HOLLY_EMERALD)
+        val leaf1 = Path().apply {
+            moveTo(cx, cy)
+            quadTo(cx + radius * 1.45f, cy - radius * 1.25f, cx + radius * 2.25f, cy - radius * 0.42f)
+            quadTo(cx + radius * 1.15f, cy + radius * 0.35f, cx, cy)
         }
+        canvas.drawPath(leaf1, paint)
 
-        val petalDist = radius * 0.62f
-        val petalR = radius * 0.48f
-        for (i in 0 until 5) {
-            val angle = Math.toRadians((i * 72.0) - 90.0)
-            val px = cx + (cos(angle) * petalDist).toFloat()
-            val py = cy + (sin(angle) * petalDist).toFloat()
-            paint.color = if (i % 2 == 0) Color.parseColor("#FBCFE8") else Color.parseColor("#F9A8D4")
-            canvas.drawCircle(px, py, petalR, paint)
+        paint.color = Color.parseColor(HOLLY_DARK)
+        val leaf2 = Path().apply {
+            moveTo(cx, cy)
+            quadTo(cx - radius * 1.45f, cy + radius * 0.38f, cx - radius * 1.95f, cy + radius * 1.25f)
+            quadTo(cx - radius * 0.62f, cy + radius * 1.28f, cx, cy)
         }
-        paint.color = Color.parseColor("#FDE047")
-        canvas.drawCircle(cx, cy, radius * 0.32f, paint)
+        canvas.drawPath(leaf2, paint)
+
+        paint.color = Color.parseColor("#34D399")
+        val leaf3 = Path().apply {
+            moveTo(cx, cy)
+            quadTo(cx + radius * 0.92f, cy + radius * 1.18f, cx + radius * 1.80f, cy + radius * 1.42f)
+            quadTo(cx + radius * 0.58f, cy + radius * 1.72f, cx, cy)
+        }
+        canvas.drawPath(leaf3, paint)
+
+        // 3 glossy classic Christmas crimson holly berries + snow glint
+        val br = radius * 0.36f
+        val berries = arrayOf(
+            Pair(cx - radius * 0.30f, cy + radius * 0.16f),
+            Pair(cx + radius * 0.30f, cy + radius * 0.18f),
+            Pair(cx, cy - radius * 0.24f)
+        )
+        for ((bx, by) in berries) {
+            paint.color = Color.parseColor("#DC2626")
+            canvas.drawCircle(bx, by, br, paint)
+            paint.color = Color.argb(215, 255, 240, 240)
+            canvas.drawCircle(bx - br * 0.28f, by - br * 0.28f, br * 0.26f, paint)
+        }
     }
+
+    // Compatibility wrapper redirecting all calls to authentic gender-neutral Christmas holly/stars
+    fun drawBlossomFlower(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        withHolly: Boolean = false
+    ) = drawChristmasOrnament(canvas, cx, cy, radius, withHolly)
 }
 
-/** Deep Midnight Winter Night backdrop with delicate warm Christmas bokeh glow */
+/** Deep Winter Pine Midnight backdrop with crisp ice-aurora & warm candlelight-gold bokeh */
 class WinterNightBackgroundDrawable : Drawable() {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bokehPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -147,32 +198,59 @@ class WinterNightBackgroundDrawable : Drawable() {
         bgPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
             intArrayOf(
-                Color.parseColor("#0F1A2C"),
-                Color.parseColor("#0B121F"),
-                Color.parseColor("#080D17")
+                Color.parseColor("#102233"),
+                Color.parseColor("#0C1824"),
+                Color.parseColor("#071019")
             ),
-            floatArrayOf(0f, 0.42f, 1f),
+            floatArrayOf(0f, 0.44f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(b, bgPaint)
 
-        // Soft ice-cyan aurora shimmer near top
+        // Crisp frost-cyan winter sky shimmer near top-left
         bokehPaint.shader = RadialGradient(
-            w * 0.25f, h * 0.06f, w * 0.65f,
-            intArrayOf(Color.argb(38, 56, 189, 248), Color.TRANSPARENT),
+            w * 0.22f, h * 0.06f, w * 0.62f,
+            intArrayOf(Color.argb(34, 56, 189, 248), Color.TRANSPARENT),
             null,
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(w * 0.25f, h * 0.06f, w * 0.65f, bokehPaint)
+        canvas.drawCircle(w * 0.22f, h * 0.06f, w * 0.62f, bokehPaint)
 
-        // Soft warm festive blossom glow near top-right
+        // Subtle warm Christmas gold & evergreen pine glow near top-right
         bokehPaint.shader = RadialGradient(
-            w * 0.85f, h * 0.14f, w * 0.50f,
-            intArrayOf(Color.argb(26, 251, 113, 133), Color.TRANSPARENT),
+            w * 0.84f, h * 0.13f, w * 0.48f,
+            intArrayOf(Color.argb(26, 245, 158, 11), Color.TRANSPARENT),
             null,
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(w * 0.85f, h * 0.14f, w * 0.50f, bokehPaint)
+        canvas.drawCircle(w * 0.84f, h * 0.13f, w * 0.48f, bokehPaint)
+
+        bokehPaint.shader = RadialGradient(
+            w * 0.50f, h * 0.88f, w * 0.55f,
+            intArrayOf(Color.argb(20, 16, 185, 129), Color.TRANSPARENT),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(w * 0.50f, h * 0.88f, w * 0.55f, bokehPaint)
+
+        // Subtle out-of-focus holiday fairy-light bokeh orbs along the upper winter night sky
+        val fairyLights = arrayOf(
+            Triple(w * 0.14f, h * 0.045f, Color.argb(46, 251, 191, 36)),
+            Triple(w * 0.34f, h * 0.032f, Color.argb(38, 16, 185, 129)),
+            Triple(w * 0.62f, h * 0.040f, Color.argb(42, 56, 189, 248)),
+            Triple(w * 0.82f, h * 0.055f, Color.argb(40, 220, 38, 38)),
+            Triple(w * 0.91f, h * 0.028f, Color.argb(44, 251, 191, 36))
+        )
+        for ((bx, by, col) in fairyLights) {
+            val br = w * 0.085f
+            bokehPaint.shader = RadialGradient(
+                bx, by, br,
+                intArrayOf(col, Color.TRANSPARENT),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(bx, by, br, bokehPaint)
+        }
         bokehPaint.shader = null
     }
 
@@ -182,7 +260,7 @@ class WinterNightBackgroundDrawable : Drawable() {
     override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
 
-/** Dark midnight glass card with frosted rim and subtle curved Christmas snow cap */
+/** Dark midnight winter slate card with frosted rim and subtle curved Christmas snow cap */
 class SnowCapCardDrawable(
     context: Context,
     private val fillColor: Int = Color.parseColor(ChristmasTheme.CARD_DARK),
@@ -231,7 +309,7 @@ class SnowCapCardDrawable(
                 capPath.quadTo(endX - 12f * d, inset + 4.8f * d, (startX + endX) * 0.48f, inset + 3.6f * d)
                 capPath.quadTo(startX + 10f * d, inset + 5.0f * d, startX, inset + 0.8f * d)
             }
-            snowPaint.color = Color.argb(210, 232, 245, 255)
+            snowPaint.color = Color.argb(215, 234, 246, 255)
             canvas.drawPath(capPath, snowPaint)
         }
     }
@@ -242,7 +320,7 @@ class SnowCapCardDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-/** Circular avatar glowing cyan-to-blossom-coral neon halo with delicate winter blossom accent */
+/** Circular avatar glowing Frost-Cyan -> Christmas Gold -> Evergreen halo with Golden Star / Holly accent */
 class BlossomRingDrawable(
     context: Context,
     private val innerFillColor: Int,
@@ -264,15 +342,15 @@ class BlossomRingDrawable(
         val rw = ringWidthDp * d
         val outerR = (min(w, h) / 2f) - rw - 1.5f * d
 
-        // Soft outer halo
+        // Soft festive winter halo
         glowPaint.strokeWidth = rw * 2.1f
         glowPaint.shader = SweepGradient(
             cx, cy,
             intArrayOf(
-                Color.argb(75, 56, 189, 248),
-                Color.argb(85, 251, 113, 133),
-                Color.argb(75, 249, 168, 212),
-                Color.argb(75, 56, 189, 248)
+                Color.argb(72, 56, 189, 248),
+                Color.argb(85, 251, 191, 36),
+                Color.argb(75, 16, 185, 129),
+                Color.argb(72, 56, 189, 248)
             ),
             null
         )
@@ -282,14 +360,14 @@ class BlossomRingDrawable(
         fillPaint.color = innerFillColor
         canvas.drawCircle(cx, cy, outerR - rw * 0.7f, fillPaint)
 
-        // Crisp neon gradient ring
+        // Crisp Ice-Cyan -> Gold -> Evergreen festive gradient ring
         ringPaint.strokeWidth = rw
         ringPaint.shader = SweepGradient(
             cx, cy,
             intArrayOf(
                 Color.parseColor("#38BDF8"),
-                Color.parseColor("#FB7185"),
-                Color.parseColor("#F9A8D4"),
+                Color.parseColor("#FBBF24"),
+                Color.parseColor("#10B981"),
                 Color.parseColor("#38BDF8")
             ),
             null
@@ -299,12 +377,12 @@ class BlossomRingDrawable(
         if (showBlossomBadge) {
             val bx = cx + outerR * 0.70f
             val by = cy - outerR * 0.70f
-            ChristmasTheme.drawBlossomFlower(canvas, bx, by, (outerR * 0.24f).coerceIn(4.5f * d, 11f * d), withHolly = false)
+            ChristmasTheme.drawChristmasStar(canvas, bx, by, (outerR * 0.25f).coerceIn(5.0f * d, 11f * d))
         }
         if (doubleBlossom) {
             val bx2 = cx - outerR * 0.72f
             val by2 = cy + outerR * 0.68f
-            ChristmasTheme.drawBlossomFlower(canvas, bx2, by2, (outerR * 0.20f).coerceIn(4.5f * d, 9.5f * d), withHolly = true)
+            ChristmasTheme.drawChristmasOrnament(canvas, bx2, by2, (outerR * 0.20f).coerceIn(4.8f * d, 9.5f * d), withHolly = true)
         }
     }
 
@@ -314,7 +392,7 @@ class BlossomRingDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-/** Frosted snow-drifted bottom navigation bar matching the Cherishing Blossom design */
+/** Frosted snow-drifted bottom navigation bar */
 class SnowDriftBottomBarDrawable(context: Context) : Drawable() {
     private val d = context.resources.displayMetrics.density
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -328,8 +406,8 @@ class SnowDriftBottomBarDrawable(context: Context) : Drawable() {
 
         bgPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
-            Color.parseColor("#111B2E"),
-            Color.parseColor("#0A101C"),
+            Color.parseColor("#0F1D2B"),
+            Color.parseColor("#071019"),
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(0f, 5f * d, w, h, bgPaint)
@@ -494,7 +572,7 @@ class BlossomIconDrawable(
         }
 
         if (activeBlossomAccent) {
-            ChristmasTheme.drawBlossomFlower(canvas, cx + r * 0.85f, cy - r * 0.75f, 4.2f * d, withHolly = false)
+            ChristmasTheme.drawChristmasStar(canvas, cx + r * 0.85f, cy - r * 0.75f, 4.4f * d)
         }
     }
 
@@ -504,7 +582,7 @@ class BlossomIconDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-/** Small painted holly + Cherishing Blossom sprig for the SmartComm title & Call screen top banner */
+/** Crisp Evergreen Holly & Red Christmas Berries sprig for SmartComm header */
 class BlossomSprigView(
     context: Context,
     private val widthDp: Int = 28,
@@ -518,7 +596,7 @@ class BlossomSprigView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        ChristmasTheme.drawBlossomFlower(
+        ChristmasTheme.drawChristmasOrnament(
             canvas,
             width * 0.46f,
             height * 0.48f,
@@ -528,7 +606,7 @@ class BlossomSprigView(
     }
 }
 
-/** Glowing festive underline bar with tiny central winter blossom for the active top tab */
+/** Glowing festive Emerald-Gold-Crimson underline bar with crisp Golden Christmas Star */
 class ActiveTabBlossomUnderlineView(context: Context) : View(context) {
     private val d = resources.displayMetrics.density
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -552,9 +630,9 @@ class ActiveTabBlossomUnderlineView(context: Context) : View(context) {
             pad, cy, width - pad, cy,
             intArrayOf(
                 Color.TRANSPARENT,
-                Color.parseColor("#FB7185"),
-                Color.parseColor("#FDE047"),
-                Color.parseColor("#FB7185"),
+                Color.parseColor("#10B981"),
+                Color.parseColor("#FBBF24"),
+                Color.parseColor("#DC2626"),
                 Color.TRANSPARENT
             ),
             null,
@@ -563,11 +641,11 @@ class ActiveTabBlossomUnderlineView(context: Context) : View(context) {
         linePaint.strokeWidth = 2.4f * d
         linePaint.strokeCap = Paint.Cap.ROUND
         canvas.drawLine(pad, cy, width - pad, cy, linePaint)
-        ChristmasTheme.drawBlossomFlower(canvas, width / 2f, cy, 4.4f * d, withHolly = false)
+        ChristmasTheme.drawChristmasStar(canvas, width / 2f, cy, 4.8f * d)
     }
 }
 
-/** Top snow-lined frosted banner for the InCallActivity ("SmartComm • Incoming Call") */
+/** Top snow-lined frosted banner for InCallActivity ("SmartComm • Incoming Call") with Evergreen Holly & Berries */
 class CallScreenHeaderBannerView(context: Context) : View(context) {
     private val d = resources.displayMetrics.density
     private val snowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -591,12 +669,10 @@ class CallScreenHeaderBannerView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
-        val h = height.toFloat()
         if (w <= 0f) return
 
         canvas.drawText(bannerText, w / 2f, 20f * d, textPaint)
 
-        // Crisp frosted snow wave line below title
         val snowY = 30f * d
         val snowPath = Path().apply {
             moveTo(10f * d, snowY)
@@ -610,12 +686,12 @@ class CallScreenHeaderBannerView(context: Context) : View(context) {
         snowPaint.color = Color.argb(220, 236, 248, 255)
         canvas.drawPath(snowPath, snowPaint)
 
-        // Corner holly & pink blossom sprigs on top-left
-        ChristmasTheme.drawBlossomFlower(canvas, 28f * d, snowY + 2f * d, 8.5f * d, withHolly = true)
+        // Evergreen Holly & Red Christmas Berries sprig on top-left
+        ChristmasTheme.drawChristmasOrnament(canvas, 28f * d, snowY + 2f * d, 8.5f * d, withHolly = true)
     }
 }
 
-/** Gentle continuous non-blocking snowfall overlay */
+/** Gentle continuous non-blocking snowfall overlay (Frost White + Ice Crystals + Subtle Warm Gold Starlight) */
 class ChristmasSnowfallView(context: Context) : View(context) {
 
     private data class Flake(
@@ -627,7 +703,7 @@ class ChristmasSnowfallView(context: Context) : View(context) {
         val driftFreq: Float,
         var phase: Float,
         val alpha: Int,
-        val isBlossomTint: Boolean,
+        val isGoldGlint: Boolean,
         val isStarCrystal: Boolean
     )
 
@@ -704,7 +780,7 @@ class ChristmasSnowfallView(context: Context) : View(context) {
     }
 
     private fun spawnFlake(w: Int, h: Int, randomY: Boolean): Flake {
-        val isStar = rng.nextInt(8) == 0
+        val isStar = rng.nextInt(7) == 0
         val r = dpF(if (isStar) 2.6f else (1.0f + rng.nextFloat() * 1.9f))
         return Flake(
             x = rng.nextFloat() * w,
@@ -715,7 +791,7 @@ class ChristmasSnowfallView(context: Context) : View(context) {
             driftFreq = 0.014f + rng.nextFloat() * 0.022f,
             phase = rng.nextFloat() * 6.28f,
             alpha = 32 + rng.nextInt(54),
-            isBlossomTint = !isStar && rng.nextInt(5) == 0,
+            isGoldGlint = !isStar && rng.nextInt(6) == 0,
             isStarCrystal = isStar
         )
     }
@@ -755,10 +831,10 @@ class ChristmasSnowfallView(context: Context) : View(context) {
                 canvas.drawLine(f.x - dr, f.y - dr, f.x + dr, f.y + dr, crystalPaint)
                 canvas.drawLine(f.x - dr, f.y + dr, f.x + dr, f.y - dr, crystalPaint)
             } else {
-                flakePaint.color = if (f.isBlossomTint) {
-                    Color.argb(f.alpha, 251, 207, 232)
+                flakePaint.color = if (f.isGoldGlint) {
+                    Color.argb(f.alpha, 254, 240, 138) // Subtle Warm Christmas Starlight Gold
                 } else {
-                    Color.argb(f.alpha, 235, 248, 255)
+                    Color.argb(f.alpha, 235, 248, 255) // Crisp Frost White Snow
                 }
                 canvas.drawCircle(f.x, f.y, f.radius, flakePaint)
             }

@@ -102,8 +102,8 @@ class StatusViewerActivity : AppCompatActivity() {
             val btnDel = TextView(this).apply {
                 text = "Delete"
                 textSize = 12f
-                setTextColor(Color.parseColor("#FDA4AF"))
-                background = UiHelpers.makeRoundedDrawable(this@StatusViewerActivity, Color.parseColor("#3B1220"), 12)
+                setTextColor(Color.parseColor("#FCA5A5"))
+                background = UiHelpers.makeRoundedDrawable(this@StatusViewerActivity, Color.parseColor("#450A0A"), 12)
                 setPadding(
                     UiHelpers.dp(this@StatusViewerActivity, 12),
                     UiHelpers.dp(this@StatusViewerActivity, 7),

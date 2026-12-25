@@ -13,11 +13,9 @@ import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Build
-import android.os.Bundle
-import android.speech.tts.TextToSpeech
+import android.media.MediaPlayer
 import android.view.View
 import android.view.animation.LinearInterpolator
-import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -42,13 +40,11 @@ class SantaSleighOverlayView(context: Context) : View(context) {
     private var flightAnimator: ValueAnimator? = null
     private val sparkles = ArrayDeque<Sparkle>(48)
 
-    // Audio laugh helper (plays softly behind ringtone ONLY when ringer is normal & ringing)
+    // Real studio-recorded CC0 Santa laugh audio player (plays behind ringtone ONLY when ringer is normal)
     @Volatile
-    private var tts: TextToSpeech? = null
-    @Volatile
-    private var ttsReady = false
-    @Volatile
-    private var laughPending = false
+    private var laughPlayer: MediaPlayer? = null
+    private var laughResId: Int = 0
+    private var laughResResolved = false
 
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val reinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -75,7 +71,6 @@ class SantaSleighOverlayView(context: Context) : View(context) {
         visibility = VISIBLE
         lastPassIndex = -1
         sparkles.clear()
-        initLaughTtsIfNeeded()
 
         flightAnimator?.cancel()
         flightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -87,7 +82,6 @@ class SantaSleighOverlayView(context: Context) : View(context) {
                 if (!isAnimating) return@addUpdateListener
                 val p = anim.animatedValue as Float
                 if (p < flightProgress) {
-                    // New flight pass started from bottom-left
                     sparkles.clear()
                     triggerSantaLaughBehindRingtone()
                 } else if (lastPassIndex == -1 && p > 0.04f) {
@@ -104,7 +98,6 @@ class SantaSleighOverlayView(context: Context) : View(context) {
 
     fun stopFlightAndLaugh() {
         isAnimating = false
-        laughPending = false
         flightAnimator?.cancel()
         flightAnimator = null
         sparkles.clear()
@@ -114,78 +107,74 @@ class SantaSleighOverlayView(context: Context) : View(context) {
 
     fun releaseResources() {
         stopFlightAndLaugh()
-        try {
-            tts?.stop()
-            tts?.shutdown()
-        } catch (_: Exception) {
-        }
-        tts = null
-        ttsReady = false
     }
 
-    private fun initLaughTtsIfNeeded() {
-        if (tts != null) return
-        try {
-            var engineHolder: TextToSpeech? = null
-            engineHolder = TextToSpeech(context.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    val eng = engineHolder ?: return@TextToSpeech
-                    try {
-                        eng.language = Locale.US
-                        eng.setPitch(0.66f)      // Warm deep jolly Santa baritone
-                        eng.setSpeechRate(0.84f)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                            eng.setAudioAttributes(
-                                AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                    .build()
-                            )
-                        }
-                        tts = eng
-                        ttsReady = true
-                        if (laughPending && isAnimating) {
-                            laughPending = false
-                            speakJollyLaugh(eng)
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
+    private fun resolveSantaLaughResId(): Int {
+        if (!laughResResolved) {
+            laughResResolved = true
+            laughResId = try {
+                resources.getIdentifier("santa_laugh", "raw", context.packageName)
+            } catch (_: Exception) {
+                0
             }
-        } catch (_: Exception) {
         }
+        return laughResId
     }
 
     private fun triggerSantaLaughBehindRingtone() {
         if (!isAnimating) return
-        // Strictly respect Silent / Vibrate phone ringer mode — never speak on silent!
+        // Strictly respect Silent / Vibrate phone ringer mode — never play on silent!
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
 
-        val eng = tts
-        if (eng != null && ttsReady) {
-            speakJollyLaugh(eng)
-        } else {
-            laughPending = true
-            initLaughTtsIfNeeded()
-        }
-    }
+        val resId = resolveSantaLaughResId()
+        if (resId == 0) return
 
-    private fun speakJollyLaugh(eng: TextToSpeech) {
-        if (!isAnimating) return
+        stopLaughAudioNow()
         try {
-            val params = Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.52f) // Gentle background laugh behind ringtone
+            val afd = context.resources.openRawResourceFd(resId) ?: return
+            val mp = MediaPlayer().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                }
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                setVolume(0.72f, 0.72f) // Crisp, joyful human Santa laugh blended cleanly behind ringtone
+                setOnCompletionListener { player ->
+                    try { player.release() } catch (_: Exception) {}
+                    if (laughPlayer === player) laughPlayer = null
+                }
+                setOnErrorListener { player, _, _ ->
+                    try { player.release() } catch (_: Exception) {}
+                    if (laughPlayer === player) laughPlayer = null
+                    true
+                }
+                prepare()
+                start()
             }
-            eng.speak("Ho, ho, ho! Ha, ha, ha!", TextToSpeech.QUEUE_FLUSH, params, "sc_santa_laugh_${System.currentTimeMillis()}")
+            laughPlayer = mp
         } catch (_: Exception) {
+            stopLaughAudioNow()
         }
     }
 
     private fun stopLaughAudioNow() {
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
+        val mp = laughPlayer
+        laughPlayer = null
+        if (mp != null) {
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mp.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -267,7 +256,7 @@ class SantaSleighOverlayView(context: Context) : View(context) {
                 laughTextPaint
             )
             laughTextPaint.textSize = dpF(9f)
-            laughTextPaint.color = Color.argb((textAlpha * 0.75f).toInt(), 251, 207, 232)
+            laughTextPaint.color = Color.argb((textAlpha * 0.80f).toInt(), 224, 242, 254)
             canvas.drawText(
                 "Ho! Ho!",
                 sleighX - dpF(66f),
@@ -316,7 +305,7 @@ class SantaSleighOverlayView(context: Context) : View(context) {
         canvas.drawCircle(-dpF(18f), -dpF(10f), dpF(10f), fillPaint)
         fillPaint.color = Color.argb(masterAlpha, 251, 191, 36) // Gold parcel peeking out
         canvas.drawRect(-dpF(24f), -dpF(21f), -dpF(14f), -dpF(13f), fillPaint)
-        fillPaint.color = Color.argb(masterAlpha, 244, 114, 182) // Blossom-pink ribbon gift
+        fillPaint.color = Color.argb(masterAlpha, 220, 38, 38) // Classic red Christmas gift
         canvas.drawRect(-dpF(15f), -dpF(20f), -dpF(7f), -dpF(12f), fillPaint)
 
         // Santa's Red Coat Torso sitting proudly in sleigh
