@@ -23,6 +23,7 @@ import android.os.Looper
 import android.provider.CallLog
 import android.provider.Settings
 import android.provider.Telephony
+import android.telecom.Call
 import android.telecom.TelecomManager
 import android.text.Editable
 import android.text.TextWatcher
@@ -292,6 +293,18 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         SecurityVault.applyScreenProtection(this)
+        val ringingCall = SmartInCallService.getPrimaryCall()
+        if (ringingCall != null && SmartInCallService.getCallState(ringingCall) == Call.STATE_RINGING) {
+            try {
+                startActivity(
+                    Intent(this, InCallActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    }
+                )
+                return
+            } catch (_: Exception) {
+            }
+        }
         ContextCompat.registerReceiver(
             this,
             newMessageReceiver,
