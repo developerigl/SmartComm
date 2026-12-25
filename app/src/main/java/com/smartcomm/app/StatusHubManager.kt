@@ -26,6 +26,23 @@ data class StatusItem(
 
 object StatusHubManager {
     private const val PREFS = "smartcomm_status_prefs"
+    private const val FEED_CACHE_TTL_MS = 60_000L
+
+    @Volatile
+    private var cachedFeed: List<StatusItem>? = null
+
+    @Volatile
+    private var cachedFeedAtMs: Long = 0L
+
+    fun getCachedStatusFeed(): List<StatusItem>? {
+        val list = cachedFeed ?: return null
+        return if (System.currentTimeMillis() - cachedFeedAtMs < FEED_CACHE_TTL_MS) list else null
+    }
+
+    fun invalidateStatusFeedCache() {
+        cachedFeed = null
+        cachedFeedAtMs = 0L
+    }
 
     fun getDisplayName(context: Context): String {
         val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -85,7 +102,10 @@ object StatusHubManager {
     }
 
     // Fetches ONLY tiny metadata JSON (~1-2 KB). NEVER downloads any photo or video automatically.
-    fun fetchStatusFeedSync(context: Context): Pair<Boolean, List<StatusItem>> {
+    fun fetchStatusFeedSync(context: Context, forceRefresh: Boolean = false): Pair<Boolean, List<StatusItem>> {
+        if (!forceRefresh) {
+            getCachedStatusFeed()?.let { return Pair(true, it) }
+        }
         if (!MediaRelayHelper.isDataAvailable(context)) return Pair(false, emptyList())
         val baseUrl = MediaRelayHelper.getRelayUrl(context).trim().trimEnd('/')
         val key = MediaRelayHelper.getRelayKey(context).trim()
@@ -124,6 +144,8 @@ object StatusHubManager {
                     )
                 )
             }
+            cachedFeed = out
+            cachedFeedAtMs = System.currentTimeMillis()
             Pair(true, out)
         } catch (_: Exception) {
             Pair(false, emptyList())
@@ -224,6 +246,7 @@ object StatusHubManager {
 
             val code = conn.responseCode
             if (code in 200..299) {
+                invalidateStatusFeedCache()
                 Pair(true, "Status posted (visible for 24h)")
             } else {
                 Pair(false, "Status post failed (HTTP $code)")
@@ -290,7 +313,9 @@ object StatusHubManager {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.setRequestProperty("Authorization", "Bearer $key")
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            conn.responseCode in 200..299
+            val ok = conn.responseCode in 200..299
+            if (ok) invalidateStatusFeedCache()
+            ok
         } catch (_: Exception) {
             false
         }

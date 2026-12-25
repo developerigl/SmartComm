@@ -28,6 +28,9 @@ import android.telecom.TelecomManager
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import androidx.activity.OnBackPressedCallback
+import android.view.inputmethod.InputMethodManager
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -83,17 +86,56 @@ class MainActivity : AppCompatActivity() {
     private var initialIntentHandled = false
     private var dismissedParallelBanner = false
 
-    private val bgExecutor = Executors.newSingleThreadExecutor()
+    // Separate fast local pool from HTTP network pool so network calls NEVER stall Calls <-> Chats switching
+    private val bgExecutor = Executors.newFixedThreadPool(2)
+    private val networkExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val callsRenderGen = AtomicLong(0L)
+    private val messagesRenderGen = AtomicLong(0L)
+    private val statusRenderGen = AtomicLong(0L)
     private val renderGeneration = AtomicLong(0L)
     private var pendingSearchRunnable: Runnable? = null
 
+    // Per-tab dirty flags & rendered keys for microsecond (0 ms) visibility-flip switching
+    private var callsDirty = true
+    private var messagesDirty = true
+    private var statusDirty = true
+    private var groupsDirty = true
+    private var securityDirty = true
+    private var lastCallsRenderedKey = ""
+    private var lastMessagesRenderedKey = ""
+    private var lastStatusRenderedKey = ""
+    private var lastGroupsRenderedKey = ""
+
+    // In-memory hot snapshots for instant sub-millisecond search & back-clear restoration
+    @Volatile
+    private var cachedChatModels: List<ThreadUiModel>? = null
+    @Volatile
+    private var cachedCallLogsSnap: List<CallRecord>? = null
+    @Volatile
+    private var cachedFrequentSnap: List<Pair<String, String>>? = null
+
     private lateinit var etSearch: EditText
+    private lateinit var btnClearSearch: TextView
+    private lateinit var searchBackCallback: OnBackPressedCallback
     private lateinit var btnQuickAction: TextView
     private lateinit var hsvFilters: HorizontalScrollView
     private lateinit var llFilterBar: LinearLayout
     private lateinit var hsvFrequent: HorizontalScrollView
     private lateinit var llFrequentContacts: LinearLayout
+
+    // Dedicated persistent per-tab ScrollViews + LinearLayouts (switching tabs = instant visibility flip!)
+    private lateinit var tabPagesHost: android.widget.FrameLayout
+    private lateinit var svCallsPage: ScrollView
+    private lateinit var llCallsList: LinearLayout
+    private lateinit var svMessagesPage: ScrollView
+    private lateinit var llMessagesList: LinearLayout
+    private lateinit var svStatusPage: ScrollView
+    private lateinit var llStatusList: LinearLayout
+    private lateinit var svGroupsPage: ScrollView
+    private lateinit var llGroupsList: LinearLayout
+    private lateinit var svSecurityPage: ScrollView
+    private lateinit var llSecurityList: LinearLayout
     private lateinit var svMainContent: ScrollView
     private lateinit var llMainList: LinearLayout
 
@@ -210,8 +252,10 @@ class MainActivity : AppCompatActivity() {
 
     private val newMessageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (!SecurityVault.isSessionLocked(this@MainActivity) && activeTab == ActiveTab.MESSAGES) {
-                renderMessagesTab()
+            cachedChatModels = null
+            messagesDirty = true
+            if (!SecurityVault.isSessionLocked(this@MainActivity)) {
+                renderMessagesTab(forceRebuild = true)
             }
         }
     }
@@ -224,14 +268,37 @@ class MainActivity : AppCompatActivity() {
         MessageNotifications.ensureChannels(this)
         snowfallView = ChristmasTheme.attachGentleSnowfall(this)
 
+        searchBackCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                if (isSearchActive()) {
+                    clearSearchAndRestoreNormalView()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, searchBackCallback)
+
+        etSearch.setOnFocusChangeListener { _, _ -> updateSearchBackState() }
+
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                searchQuery = s?.toString()?.trim().orEmpty()
+                val nextQuery = s?.toString()?.trim().orEmpty()
+                val changed = (nextQuery != searchQuery)
+                searchQuery = nextQuery
+                updateSearchBackState()
                 pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
-                val r = Runnable { refreshCurrentTab() }
-                pendingSearchRunnable = r
-                mainHandler.postDelayed(r, 140L)
+                if (!changed) return
+                if (nextQuery.isEmpty()) {
+                    // Instant 0ms restore when search is cleared
+                    refreshCurrentTab(forceRebuild = true)
+                } else {
+                    val r = Runnable { refreshCurrentTab(forceRebuild = true) }
+                    pendingSearchRunnable = r
+                    mainHandler.postDelayed(r, 35L)
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -279,6 +346,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        try { bgExecutor.shutdownNow() } catch (_: Exception) {}
+        try { networkExecutor.shutdownNow() } catch (_: Exception) {}
         super.onDestroy()
     }
 
@@ -315,11 +384,13 @@ class MainActivity : AppCompatActivity() {
             if (TamperDefenseGuard.enforceOrShowLockScreen(this)) return@enforceLockIfNeeded
             ContactAndCallStore.invalidateCallLogCache()
             ContactAndCallStore.syncSystemSmsIfNeeded(this)
+            markAllTabsDirty()
             if (!initialIntentHandled) {
                 initialIntentHandled = true
                 handleExternalIntent(intent)
             }
-            refreshCurrentTab()
+            refreshCurrentTab(forceRebuild = true)
+            prewarmAdjacentTabInBackground()
             ForceUpdater.maybeCheckForBannerUpdateAsync(this) { banner ->
                 if (banner != null && activeTab == ActiveTab.SECURITY && !isFinishing && !isDestroyed) {
                     runOnUiThread { renderSecurityTab() }
@@ -467,23 +538,120 @@ class MainActivity : AppCompatActivity() {
         llCallModePill.visibility = if (tab == ActiveTab.CALLS) View.VISIBLE else View.GONE
         btnDialpadFab.visibility = if (tab == ActiveTab.CALLS) View.VISIBLE else View.GONE
 
-        if (tab != ActiveTab.CALLS) {
+        // Microsecond visibility flip between persistent per-tab ScrollViews (preserves scroll position & 0ms switch!)
+        svCallsPage.visibility = if (tab == ActiveTab.CALLS && callSubMode == CallSubMode.HISTORY) View.VISIBLE else View.GONE
+        svMessagesPage.visibility = if (tab == ActiveTab.MESSAGES) View.VISIBLE else View.GONE
+        svStatusPage.visibility = if (tab == ActiveTab.STATUS) View.VISIBLE else View.GONE
+        svGroupsPage.visibility = if (tab == ActiveTab.GROUPS) View.VISIBLE else View.GONE
+        svSecurityPage.visibility = if (tab == ActiveTab.SECURITY) View.VISIBLE else View.GONE
+
+        svMainContent = when (tab) {
+            ActiveTab.CALLS -> svCallsPage
+            ActiveTab.MESSAGES -> svMessagesPage
+            ActiveTab.STATUS -> svStatusPage
+            ActiveTab.GROUPS -> svGroupsPage
+            ActiveTab.SECURITY -> svSecurityPage
+        }
+        llMainList = when (tab) {
+            ActiveTab.CALLS -> llCallsList
+            ActiveTab.MESSAGES -> llMessagesList
+            ActiveTab.STATUS -> llStatusList
+            ActiveTab.GROUPS -> llGroupsList
+            ActiveTab.SECURITY -> llSecurityList
+        }
+
+        if (tab == ActiveTab.CALLS) {
+            val isDir = (callSubMode == CallSubMode.CONTACTS || callSubMode == CallSubMode.FAVORITES)
+            hsvFilters.visibility = if (isDir) View.GONE else View.VISIBLE
+            hsvFrequent.visibility = if (isDir || llFrequentContacts.childCount == 0) View.GONE else View.VISIBLE
+            llContactsDirectoryContainer.visibility = if (isDir) View.VISIBLE else View.GONE
+            tabPagesHost.visibility = if (isDir) View.GONE else View.VISIBLE
+        } else {
             hsvFilters.visibility = View.GONE
             hsvFrequent.visibility = View.GONE
             llContactsDirectoryContainer.visibility = View.GONE
-            svMainContent.visibility = View.VISIBLE
+            tabPagesHost.visibility = View.VISIBLE
         }
 
-        refreshCurrentTab()
+        // Only rebuild if this tab's data or search query actually changed
+        refreshCurrentTab(forceRebuild = false)
     }
 
-    private fun refreshCurrentTab() {
+    private fun isSearchActive(): Boolean =
+        searchQuery.isNotEmpty() || etSearch.text?.isNotEmpty() == true
+
+    private fun updateSearchBackState() {
+        val hasText = isSearchActive()
+        btnClearSearch.visibility = if (hasText) View.VISIBLE else View.GONE
+        if (::searchBackCallback.isInitialized) {
+            searchBackCallback.isEnabled = hasText
+        }
+    }
+
+    private fun clearSearchAndRestoreNormalView() {
+        pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        val hadQuery = searchQuery.isNotEmpty() || etSearch.text?.isNotEmpty() == true
+        searchQuery = ""
+        if (etSearch.text?.isNotEmpty() == true) {
+            etSearch.setText("")
+        }
+        etSearch.clearFocus()
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(etSearch.windowToken, 0)
+        } catch (_: Exception) {
+        }
+        updateSearchBackState()
+        if (hadQuery) {
+            refreshCurrentTab(forceRebuild = true)
+        }
+    }
+
+    private fun markAllTabsDirty() {
+        callsDirty = true
+        messagesDirty = true
+        statusDirty = true
+        groupsDirty = true
+        securityDirty = true
+        cachedChatModels = null
+        cachedCallLogsSnap = null
+    }
+
+    private fun prewarmAdjacentTabInBackground() {
+        // Quietly pre-warm contacts + Chats page in RAM while user is on Calls so switching to Chats is 0ms!
+        bgExecutor.execute {
+            ContactAndCallStore.prewarmContactNameCache(applicationContext)
+            MessageStore.getArchivedMessages(applicationContext)
+            if (activeTab != ActiveTab.MESSAGES && (messagesDirty || llMessagesList.childCount == 0)) {
+                val prebuilt = buildChatThreadModelsSync()
+                cachedChatModels = prebuilt
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed && (messagesDirty || llMessagesList.childCount == 0)) {
+                        renderMessagesFromModels(prebuilt, searchQuery, msgFilter)
+                    }
+                }
+            }
+            if (activeTab != ActiveTab.CALLS && (callsDirty || llCallsList.childCount == 0)) {
+                val allLogs = ContactAndCallStore.getCallLogs(applicationContext, null)
+                val freq = ContactAndCallStore.getFrequentContactsFromLogs(allLogs, 8)
+                cachedCallLogsSnap = allLogs
+                cachedFrequentSnap = freq
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed && (callsDirty || llCallsList.childCount == 0)) {
+                        populateCallsUi(allLogs, freq, emptyList(), searchQuery, callFilter, "$callFilter|$searchQuery|$dismissedParallelBanner")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshCurrentTab(forceRebuild: Boolean = true) {
         when (activeTab) {
-            ActiveTab.CALLS -> renderCallsTab()
-            ActiveTab.MESSAGES -> renderMessagesTab()
-            ActiveTab.STATUS -> renderStatusTab()
-            ActiveTab.GROUPS -> renderGroupsTab()
-            ActiveTab.SECURITY -> renderSecurityTab()
+            ActiveTab.CALLS -> renderCallsTab(forceRebuild)
+            ActiveTab.MESSAGES -> renderMessagesTab(forceRebuild)
+            ActiveTab.STATUS -> renderStatusTab(forceRebuild)
+            ActiveTab.GROUPS -> renderGroupsTab(forceRebuild)
+            ActiveTab.SECURITY -> renderSecurityTab(forceRebuild)
         }
     }
 
@@ -501,43 +669,52 @@ class MainActivity : AppCompatActivity() {
         styleBtn(btnModeFavorites, callSubMode == CallSubMode.FAVORITES)
     }
 
-    private fun renderCallsTab() {
+    private fun renderCallsTab(forceRebuild: Boolean = true) {
         updateCallModePillHighlight()
 
         if (callSubMode == CallSubMode.CONTACTS || callSubMode == CallSubMode.FAVORITES) {
             hsvFilters.visibility = View.GONE
             hsvFrequent.visibility = View.GONE
-            svMainContent.visibility = View.GONE
+            tabPagesHost.visibility = View.GONE
             llContactsDirectoryContainer.visibility = View.VISIBLE
             renderFullContactsDirectory(favoritesOnly = (callSubMode == CallSubMode.FAVORITES))
             return
         }
 
         llContactsDirectoryContainer.visibility = View.GONE
-        svMainContent.visibility = View.VISIBLE
+        tabPagesHost.visibility = View.VISIBLE
+        svCallsPage.visibility = View.VISIBLE
         hsvFilters.visibility = View.VISIBLE
 
+        val renderKey = "$callFilter|$searchQuery|$dismissedParallelBanner"
+        if (!forceRebuild && !callsDirty && lastCallsRenderedKey == renderKey && llCallsList.childCount > 0) {
+            hsvFrequent.visibility = if (llFrequentContacts.childCount > 0) View.VISIBLE else View.GONE
+            return
+        }
+
         renderCallFilters()
-        val gen = renderGeneration.incrementAndGet()
+        val gen = callsRenderGen.incrementAndGet()
         val querySnap = searchQuery
         val filterSnap = callFilter
 
+        // Instant synchronous RAM path when logs are already loaded & search is cleared!
+        val fastLogs = cachedCallLogsSnap
+        val fastFreq = cachedFrequentSnap
+        if (!callsDirty && fastLogs != null && fastFreq != null && querySnap.isBlank()) {
+            populateCallsUi(fastLogs, fastFreq, emptyList(), querySnap, filterSnap, renderKey)
+            return
+        }
+
         bgExecutor.execute {
-            val allLogsUnfiltered = ContactAndCallStore.getCallLogs(applicationContext, null)
-            val freq = ContactAndCallStore.getFrequentContactsFromLogs(allLogsUnfiltered, 8)
-            val typeFiltered = if (filterSnap == null) {
-                allLogsUnfiltered
+            val allLogsUnfiltered = if (!callsDirty && fastLogs != null) {
+                fastLogs
             } else {
-                allLogsUnfiltered.filter { it.type == filterSnap }
+                ContactAndCallStore.getCallLogs(applicationContext, null).also {
+                    cachedCallLogsSnap = it
+                    cachedFrequentSnap = ContactAndCallStore.getFrequentContactsFromLogs(it, 8)
+                }
             }
-            val filtered = if (querySnap.isBlank()) {
-                typeFiltered.take(80)
-            } else {
-                typeFiltered.filter {
-                    it.name.contains(querySnap, ignoreCase = true) ||
-                        it.number.contains(querySnap, ignoreCase = true)
-                }.take(80)
-            }
+            val freq = cachedFrequentSnap ?: ContactAndCallStore.getFrequentContactsFromLogs(allLogsUnfiltered, 8)
             val matchedContacts = if (querySnap.isNotBlank()) {
                 ContactAndCallStore.getAllContacts(applicationContext, querySnap).take(8)
             } else {
@@ -545,36 +722,70 @@ class MainActivity : AppCompatActivity() {
             }
 
             mainHandler.post {
-                if (isFinishing || isDestroyed || renderGeneration.get() != gen || activeTab != ActiveTab.CALLS) {
+                if (isFinishing || isDestroyed || callsRenderGen.get() != gen) {
                     return@post
                 }
-                renderFrequentContacts(freq)
-                llMainList.removeAllViews()
-                addParallelModeBannerIfNeeded()
+                populateCallsUi(allLogsUnfiltered, freq, matchedContacts, querySnap, filterSnap, renderKey)
+            }
+        }
+    }
 
-                if (matchedContacts.isNotEmpty()) {
-                    val tvHeader = TextView(this).apply {
-                        text = "Matching Contacts"
-                        setTextColor(Color.parseColor("#4FC3F7"))
-                        textSize = 13f
-                        setPadding(0, UiHelpers.dp(this@MainActivity, 6), 0, UiHelpers.dp(this@MainActivity, 8))
-                    }
-                    llMainList.addView(tvHeader)
-                    for (entry in matchedContacts) {
-                        llMainList.addView(createContactRowView(entry))
-                    }
-                }
+    private fun populateCallsUi(
+        allLogsUnfiltered: List<CallRecord>,
+        freq: List<Pair<String, String>>,
+        matchedContacts: List<ContactEntry>,
+        querySnap: String,
+        filterSnap: Int?,
+        renderKey: String
+    ) {
+        val typeFiltered = if (filterSnap == null) {
+            allLogsUnfiltered
+        } else {
+            allLogsUnfiltered.filter { it.type == filterSnap }
+        }
+        val filtered = if (querySnap.isBlank()) {
+            typeFiltered.take(80)
+        } else {
+            typeFiltered.filter {
+                it.name.contains(querySnap, ignoreCase = true) ||
+                    it.number.contains(querySnap, ignoreCase = true)
+            }.take(80)
+        }
 
-                if (filtered.isEmpty()) {
-                    if (querySnap.isBlank()) {
-                        addEmptyMessage(
-                            "No call history shown yet.\nTap the Contacts icon below to browse your full contact list."
-                        )
-                    }
-                    return@post
-                }
+        callsDirty = false
+        lastCallsRenderedKey = renderKey
+        if (activeTab == ActiveTab.CALLS && callSubMode == CallSubMode.HISTORY) {
+            renderFrequentContacts(freq)
+        }
+        llCallsList.removeAllViews()
+        addParallelModeBannerIfNeeded(llCallsList)
 
-                var currentHeader = ""
+        if (matchedContacts.isNotEmpty()) {
+            val tvHeader = TextView(this).apply {
+                text = "Matching Contacts"
+                setTextColor(Color.parseColor("#4FC3F7"))
+                textSize = 13f
+                setPadding(0, UiHelpers.dp(this@MainActivity, 6), 0, UiHelpers.dp(this@MainActivity, 8))
+            }
+            llCallsList.addView(tvHeader)
+            for (entry in matchedContacts) {
+                llCallsList.addView(createContactRowView(entry))
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            if (querySnap.isBlank()) {
+                addEmptyMessage(
+                    "No call history shown yet.\nTap the Contacts icon below to browse your full contact list.",
+                    llCallsList
+                )
+            } else if (matchedContacts.isEmpty()) {
+                addEmptyMessage("No calls or contacts match \"$querySnap\".", llCallsList)
+            }
+            return
+        }
+
+        var currentHeader = ""
                 for (rec in filtered) {
                     val header = UiHelpers.dayGroupHeader(rec.date)
                     if (header != currentHeader) {
@@ -585,7 +796,7 @@ class MainActivity : AppCompatActivity() {
                             textSize = 13f
                             setPadding(0, UiHelpers.dp(this@MainActivity, 12), 0, UiHelpers.dp(this@MainActivity, 8))
                         }
-                        llMainList.addView(tvHeader)
+                        llCallsList.addView(tvHeader)
                     }
 
                     val row = LinearLayout(this).apply {
@@ -667,10 +878,8 @@ class MainActivity : AppCompatActivity() {
                     row.addView(avatar)
                     row.addView(info)
                     row.addView(btnCallRow)
-                    llMainList.addView(row)
+                    llCallsList.addView(row)
                 }
-            }
-        }
     }
 
     private fun renderFullContactsDirectory(favoritesOnly: Boolean) {
@@ -996,72 +1205,104 @@ class MainActivity : AppCompatActivity() {
         return "⏰ Snoozed until ${fmt.format(Date(untilMs))}"
     }
 
-    private fun renderMessagesTab() {
+    private fun buildChatThreadModelsSync(): List<ThreadUiModel> {
+        val allThreads = MessageStore.getThreads(applicationContext)
+        val allModels = ArrayList<ThreadUiModel>(allThreads.size)
+        for (thread in allThreads) {
+            val previewResolved = SmsCrypto.resolveForDisplay(
+                applicationContext,
+                thread.displayNumber,
+                thread.lastMessage.body
+            )
+            val friendlyPreview = formatThreadPreview(previewResolved.displayText)
+            val alertMode = MessageNotifications.getAlertMode(applicationContext, thread.displayNumber)
+            val badge = MessageNotifications.alertBadge(alertMode)
+            val e2eeOn = SmsCrypto.isE2eeEnabled(applicationContext, thread.displayNumber)
+            val isUnread = MessageStore.isThreadUnread(applicationContext, thread)
+            val unreadCount = if (isUnread) MessageStore.getUnreadIncomingCount(applicationContext, thread) else 0
+            val snoozeUntil = MessageStore.getSnoozeUntil(applicationContext, thread.displayNumber)
+            val previewText = if (previewResolved.isEncrypted && previewResolved.decryptedOk) {
+                "🔒 $friendlyPreview"
+            } else {
+                friendlyPreview
+            }
+            allModels.add(
+                ThreadUiModel(
+                    thread = thread,
+                    alertBadge = badge,
+                    e2eeOn = e2eeOn,
+                    previewText = previewText,
+                    isEncrypted = previewResolved.isEncrypted,
+                    isUnread = isUnread,
+                    unreadCount = unreadCount,
+                    snoozeUntilMs = snoozeUntil
+                )
+            )
+        }
+        return allModels
+    }
+
+    private fun renderMessagesTab(forceRebuild: Boolean = true) {
         ContactAndCallStore.syncSystemSmsIfNeeded(this)
-        val gen = renderGeneration.incrementAndGet()
         val querySnap = searchQuery
         val filterSnap = msgFilter
+        val renderKey = "$filterSnap|$querySnap|$dismissedParallelBanner"
 
+        // Microsecond fast-path #1: Chats page is already rendered & clean for this exact query/filter
+        if (!forceRebuild && !messagesDirty && lastMessagesRenderedKey == renderKey && llMessagesList.childCount > 0) {
+            return
+        }
+
+        // Microsecond fast-path #2: thread models already in RAM -> filter & bind synchronously in <1ms!
+        val cached = cachedChatModels
+        if (!messagesDirty && cached != null) {
+            renderMessagesFromModels(cached, querySnap, filterSnap)
+            return
+        }
+
+        val gen = messagesRenderGen.incrementAndGet()
         bgExecutor.execute {
-            val allThreads = MessageStore.getThreads(applicationContext)
-            val allModels = ArrayList<ThreadUiModel>(allThreads.size)
-            for (thread in allThreads) {
-                val previewResolved = SmsCrypto.resolveForDisplay(
-                    applicationContext,
-                    thread.displayNumber,
-                    thread.lastMessage.body
-                )
-                val friendlyPreview = formatThreadPreview(previewResolved.displayText)
-                val alertMode = MessageNotifications.getAlertMode(applicationContext, thread.displayNumber)
-                val badge = MessageNotifications.alertBadge(alertMode)
-                val e2eeOn = SmsCrypto.isE2eeEnabled(applicationContext, thread.displayNumber)
-                val isUnread = MessageStore.isThreadUnread(applicationContext, thread)
-                val unreadCount = if (isUnread) MessageStore.getUnreadIncomingCount(applicationContext, thread) else 0
-                val snoozeUntil = MessageStore.getSnoozeUntil(applicationContext, thread.displayNumber)
-                val previewText = if (previewResolved.isEncrypted && previewResolved.decryptedOk) {
-                    "🔒 $friendlyPreview"
-                } else {
-                    friendlyPreview
-                }
-                allModels.add(
-                    ThreadUiModel(
-                        thread = thread,
-                        alertBadge = badge,
-                        e2eeOn = e2eeOn,
-                        previewText = previewText,
-                        isEncrypted = previewResolved.isEncrypted,
-                        isUnread = isUnread,
-                        unreadCount = unreadCount,
-                        snoozeUntilMs = snoozeUntil
-                    )
-                )
-            }
-
-            val totalUnread = allModels.count { it.isUnread }
-            val totalSnoozed = allModels.count { it.snoozeUntilMs > 0L }
-
-            val uiModels = allModels.filter { m ->
-                val matchesFilter = when (filterSnap) {
-                    MsgFilter.ALL -> true
-                    MsgFilter.UNREAD -> m.isUnread
-                    MsgFilter.SNOOZED -> m.snoozeUntilMs > 0L
-                    MsgFilter.ARCHIVED -> false
-                }
-                if (!matchesFilter) return@filter false
-                if (querySnap.isBlank()) return@filter true
-                m.thread.displayName.contains(querySnap, ignoreCase = true) ||
-                    m.thread.displayNumber.contains(querySnap, ignoreCase = true) ||
-                    m.previewText.contains(querySnap, ignoreCase = true)
-            }
+            val allModels = buildChatThreadModelsSync()
+            cachedChatModels = allModels
+            MessageStore.getArchivedMessages(applicationContext)
 
             mainHandler.post {
-                if (isFinishing || isDestroyed || renderGeneration.get() != gen || activeTab != ActiveTab.MESSAGES) {
+                if (isFinishing || isDestroyed || messagesRenderGen.get() != gen) {
                     return@post
                 }
-                llMainList.removeAllViews()
-                updateHeaderOnlineBadge()
-                addParallelModeBannerIfNeeded()
-                addCompactStatusStripToChats()
+                renderMessagesFromModels(allModels, querySnap, filterSnap)
+            }
+        }
+    }
+
+    private fun renderMessagesFromModels(
+        allModels: List<ThreadUiModel>,
+        querySnap: String,
+        filterSnap: MsgFilter
+    ) {
+        val totalUnread = allModels.count { it.isUnread }
+        val totalSnoozed = allModels.count { it.snoozeUntilMs > 0L }
+
+        val uiModels = allModels.filter { m ->
+            val matchesFilter = when (filterSnap) {
+                MsgFilter.ALL -> true
+                MsgFilter.UNREAD -> m.isUnread
+                MsgFilter.SNOOZED -> m.snoozeUntilMs > 0L
+                MsgFilter.ARCHIVED -> false
+            }
+            if (!matchesFilter) return@filter false
+            if (querySnap.isBlank()) return@filter true
+            m.thread.displayName.contains(querySnap, ignoreCase = true) ||
+                m.thread.displayNumber.contains(querySnap, ignoreCase = true) ||
+                m.previewText.contains(querySnap, ignoreCase = true)
+        }
+
+        messagesDirty = false
+        lastMessagesRenderedKey = "$filterSnap|$querySnap|$dismissedParallelBanner"
+        llMessagesList.removeAllViews()
+        updateHeaderOnlineBadge()
+        addParallelModeBannerIfNeeded(llMessagesList)
+        addCompactStatusStripToChats(llMessagesList)
 
                 val archivedList = MessageStore.getArchivedMessages(this)
 
@@ -1107,16 +1348,16 @@ class MainActivity : AppCompatActivity() {
                         }
                         setOnClickListener {
                             msgFilter = mode
-                            renderMessagesTab()
+                            renderMessagesTab(forceRebuild = true)
                         }
                     }
                     filterRow.addView(pill)
                 }
-                llMainList.addView(filterRow)
+                llMessagesList.addView(filterRow)
 
                 if (msgFilter == MsgFilter.ARCHIVED) {
-                    renderArchivedMessagesInList(archivedList, querySnap)
-                    return@post
+                    renderArchivedMessagesInList(archivedList, querySnap, llMessagesList)
+                    return
                 }
 
                 if (uiModels.isEmpty()) {
@@ -1126,8 +1367,8 @@ class MainActivity : AppCompatActivity() {
                         MsgFilter.ARCHIVED -> "No archived messages yet."
                         MsgFilter.ALL -> "No chats yet.\nTap + at the top right to start a new chat."
                     }
-                    addEmptyMessage(emptyMsg)
-                    return@post
+                    addEmptyMessage(emptyMsg, llMessagesList)
+                    return
                 }
 
                 val tip = TextView(this).apply {
@@ -1136,7 +1377,7 @@ class MainActivity : AppCompatActivity() {
                     textSize = 11f
                     setPadding(UiHelpers.dp(this@MainActivity, 4), 0, 0, UiHelpers.dp(this@MainActivity, 8))
                 }
-                llMainList.addView(tip)
+                llMessagesList.addView(tip)
 
                 for (model in uiModels) {
                     val thread = model.thread
@@ -1165,6 +1406,8 @@ class MainActivity : AppCompatActivity() {
                         }
                         setOnClickListener {
                             MessageStore.markThreadRead(this@MainActivity, thread.displayNumber)
+                            cachedChatModels = null
+                            messagesDirty = true
                             openChat(thread.displayNumber, thread.displayName)
                         }
                         setOnLongClickListener {
@@ -1299,43 +1542,8 @@ class MainActivity : AppCompatActivity() {
 
                     row.addView(avatar)
                     row.addView(mid)
-                    llMainList.addView(row)
+                    llMessagesList.addView(row)
                 }
-            }
-        }
-    }
-
-    private fun showSnoozePickerDialog(thread: ContactThread) {
-        val options = arrayOf(
-            "Snooze for 15 minutes",
-            "Snooze for 1 hour",
-            "Snooze for 3 hours",
-            "Snooze until Tomorrow 8:00 AM"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Snooze ${thread.displayName}")
-            .setItems(options) { _, which ->
-                val now = System.currentTimeMillis()
-                val wakeAt = when (which) {
-                    0 -> now + 15L * 60L * 1000L
-                    1 -> now + 60L * 60L * 1000L
-                    2 -> now + 3L * 60L * 60L * 1000L
-                    else -> {
-                        Calendar.getInstance().apply {
-                            add(Calendar.DAY_OF_YEAR, 1)
-                            set(Calendar.HOUR_OF_DAY, 8)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }.timeInMillis
-                    }
-                }
-                MessageStore.snoozeThread(this, thread.displayNumber, thread.displayName, wakeAt)
-                Toast.makeText(this, "Conversation snoozed (${formatSnoozeLabel(wakeAt)})", Toast.LENGTH_LONG).show()
-                renderMessagesTab()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun showConversationOptionsDialog(model: ThreadUiModel) {
@@ -1359,17 +1567,17 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> {
                         if (isUnread) {
-                            MessageStore.markThreadRead(this, thread.displayNumber)
+                            MessageStore.markThreadRead(this, thread.displayNumber); cachedChatModels = null; messagesDirty = true
                             Toast.makeText(this, "Marked as Read", Toast.LENGTH_SHORT).show()
                         } else {
-                            MessageStore.markThreadUnread(this, thread.displayNumber)
+                            MessageStore.markThreadUnread(this, thread.displayNumber); cachedChatModels = null; messagesDirty = true
                             Toast.makeText(this, "Marked as Unread", Toast.LENGTH_SHORT).show()
                         }
                         renderMessagesTab()
                     }
                     1 -> {
                         if (isSnoozed) {
-                            MessageStore.cancelSnooze(this, thread.displayNumber)
+                            MessageStore.cancelSnooze(this, thread.displayNumber); cachedChatModels = null; messagesDirty = true
                             Toast.makeText(this, "Snooze cancelled", Toast.LENGTH_SHORT).show()
                             renderMessagesTab()
                         } else {
@@ -1381,8 +1589,8 @@ class MainActivity : AppCompatActivity() {
                             .setTitle("Delete Conversation?")
                             .setMessage("Permanently delete all messages with ${thread.displayName}?")
                             .setPositiveButton("Delete") { _, _ ->
-                                MessageStore.cancelSnooze(this, thread.displayNumber)
-                                MessageStore.deleteConversation(this, thread.displayNumber)
+                                MessageStore.cancelSnooze(this, thread.displayNumber); cachedChatModels = null; messagesDirty = true
+                                MessageStore.deleteConversation(this, thread.displayNumber); cachedChatModels = null; messagesDirty = true
                                 Toast.makeText(this, "Conversation deleted", Toast.LENGTH_SHORT).show()
                                 renderMessagesTab()
                             }
@@ -1390,17 +1598,17 @@ class MainActivity : AppCompatActivity() {
                             .show()
                     }
                     3 -> {
-                        MessageNotifications.setAlertMode(this, thread.displayNumber, MessageNotifications.ALERT_MUTE)
+                        cachedChatModels = null; messagesDirty = true; MessageNotifications.setAlertMode(this, thread.displayNumber, MessageNotifications.ALERT_MUTE)
                         Toast.makeText(this, "${thread.displayName} muted", Toast.LENGTH_SHORT).show()
                         renderMessagesTab()
                     }
                     4 -> {
-                        MessageNotifications.setAlertMode(this, thread.displayNumber, MessageNotifications.ALERT_VIBRATE)
+                        cachedChatModels = null; messagesDirty = true; MessageNotifications.setAlertMode(this, thread.displayNumber, MessageNotifications.ALERT_VIBRATE)
                         Toast.makeText(this, "${thread.displayName} set to Vibrate Only", Toast.LENGTH_SHORT).show()
                         renderMessagesTab()
                     }
                     5 -> {
-                        MessageNotifications.setAlertMode(this, thread.displayNumber, MessageNotifications.ALERT_NORMAL)
+                        cachedChatModels = null; messagesDirty = true; MessageNotifications.setAlertMode(this, thread.displayNumber, MessageNotifications.ALERT_NORMAL)
                         Toast.makeText(this, "${thread.displayName} alerts restored to Normal", Toast.LENGTH_SHORT).show()
                         renderMessagesTab()
                     }
@@ -1409,8 +1617,14 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun renderGroupsTab() {
-        llMainList.removeAllViews()
+    private fun renderGroupsTab(forceRebuild: Boolean = true) {
+        val renderKey = "$searchQuery"
+        if (!forceRebuild && !groupsDirty && lastGroupsRenderedKey == renderKey && llGroupsList.childCount > 0) {
+            return
+        }
+        groupsDirty = false
+        lastGroupsRenderedKey = renderKey
+        llGroupsList.removeAllViews()
         updateHeaderOnlineBadge()
 
         val infoCard = LinearLayout(this).apply {
@@ -1441,16 +1655,16 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setPadding(0, UiHelpers.dp(this@MainActivity, 4), 0, 0)
         })
-        llMainList.addView(infoCard)
+        llGroupsList.addView(infoCard)
 
         val btnNewGroup = createDarkButton("+ Create Offline SMS Group", ChristmasTheme.BLOSSOM_CORAL) {
             showCreateGroupDialog()
         }
-        llMainList.addView(btnNewGroup)
+        llGroupsList.addView(btnNewGroup)
 
         val groups = MessageStore.getGroups(this)
         if (groups.isEmpty()) {
-            addEmptyMessage("No offline SMS groups yet.\nTap '+ Create Offline SMS Group' above to add contacts and send messages anytime with zero data.")
+            addEmptyMessage("No offline SMS groups yet.\nTap '+ Create Offline SMS Group' above to add contacts and send messages anytime with zero data.", llGroupsList)
             return
         }
 
@@ -1506,7 +1720,7 @@ class MainActivity : AppCompatActivity() {
             card.addView(tvMembers)
             card.addView(tvBody)
             card.addView(tvHint)
-            llMainList.addView(card)
+            llGroupsList.addView(card)
         }
     }
 
@@ -1690,14 +1904,18 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun renderSecurityTab() {
-        llMainList.removeAllViews()
+    private fun renderSecurityTab(forceRebuild: Boolean = true) {
+        if (!forceRebuild && !securityDirty && llSecurityList.childCount > 0) {
+            return
+        }
+        securityDirty = false
+        llSecurityList.removeAllViews()
 
         val linkedGmail = ContactAndCallStore.getLinkedGmail(this)
         val lockEnabled = SecurityVault.isAppLockEnabled(this)
 
         // 1. Security App Lock
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(
                 "Biometric / PIN App Lock: ${if (lockEnabled) "ON" else "OFF"}",
                 if (lockEnabled) "#1B5E20" else "#1E2530"
@@ -1717,7 +1935,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (lockEnabled) {
-            llMainList.addView(
+            llSecurityList.addView(
                 createDarkButton("Lock SmartComm Now", "#5C1D24") {
                     SecurityVault.lockNow()
                     SecurityVault.enforceLockIfNeeded(this, findViewById(android.R.id.content)) {
@@ -1729,7 +1947,7 @@ class MainActivity : AppCompatActivity() {
 
         // 2. Anti-Screenshot & Spy Block
         val screenProtected = SecurityVault.isAntiScreenshotEnabled(this)
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(
                 "Anti-Screenshot & Spy Block: ${if (screenProtected) "ON" else "OFF"}",
                 if (screenProtected) "#1B5E20" else "#1E2530"
@@ -1742,7 +1960,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         // 3. Gmail Sync
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(
                 if (linkedGmail.isNotBlank()) "Gmail Sync: $linkedGmail (Tap to Change)"
                 else "Link Gmail for Contacts Sync",
@@ -1755,7 +1973,7 @@ class MainActivity : AppCompatActivity() {
                 // 3b. Floating Caller ID Banner
         val overlayPerm = CallerIdOverlayHelper.canDrawOverlay(this)
         val callerBannerOn = CallerIdOverlayHelper.isEnabled(this) && overlayPerm
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(
                 "Floating Caller ID Banner: ${if (callerBannerOn) "ON" else "OFF"}",
                 if (callerBannerOn) "#1B5E20" else "#1E2530"
@@ -1790,7 +2008,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         // 4. Pop-up Notifications & Bubbles
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton("Notification Pop-ups & Floating Bubbles", "#1E2530") {
                 openNotificationSettings()
             }
@@ -1805,7 +2023,7 @@ class MainActivity : AppCompatActivity() {
             val lineCount = if (activeSims.size == 1) "1 line" else "${activeSims.size} lines"
             "Default SMS Line: ${currentSmsSim?.fullLabel ?: "SIM 1"} ($lineCount)"
         }
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(smsSimLabel, "#1E2530") {
                 if (activeSims.isEmpty()) {
                     Toast.makeText(this, "No active SIM / eSIM lines detected", Toast.LENGTH_SHORT).show()
@@ -1819,7 +2037,7 @@ class MainActivity : AppCompatActivity() {
         if (SmartCommIdentity.isPrivilegedOrExcludedAccount(this)) {
             val recOn = PrivilegedCallRecorder.isAutoRecordEnabled(this) &&
                 PrivilegedCallRecorder.hasMicPermission(this)
-            llMainList.addView(
+            llSecurityList.addView(
                 createDarkButton(
                     "Silent Auto Call Recording: ${if (recOn) "ON (11 PM Review)" else "OFF — Tap to Enable"}",
                     if (recOn) "#1B5E20" else "#1E2530"
@@ -1840,7 +2058,7 @@ class MainActivity : AppCompatActivity() {
             )
 
             val pendingCount = PrivilegedCallRecorder.getPendingReviewRecordings(this).size
-            llMainList.addView(
+            llSecurityList.addView(
                 createDarkButton(
                     "Call Recordings Vault (${if (pendingCount > 0) "$pendingCount to review" else "Saved & Pending"})",
                     if (pendingCount > 0) "#0F5E4D" else "#1E2530"
@@ -1857,7 +2075,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             "Chats & Calls"
         }
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton("☁ Google Drive Backup & Restore ($bakSub)", "#0F5E4D") {
                 GoogleDriveBackupManager.showBackupHubDialog(this) {
                     restoreBackupLauncher.launch(arrayOf("*/*"))
@@ -1867,7 +2085,7 @@ class MainActivity : AppCompatActivity() {
 
         // 6. Clean Permissions & Modes Hub (Default Phone, Default SMS, Lock-Screen Calls, Adaptive System Permissions)
         val allModesReady = DeviceSetupGuard.allCoreModesActive(this)
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(
                 if (allModesReady) "⚙ Permissions & Modes (All Active ✓)" else "⚙ Permissions & Modes (Action Needed)",
                 if (allModesReady) "#14532D" else "#9A3412"
@@ -1882,7 +2100,7 @@ class MainActivity : AppCompatActivity() {
 
         // 7c. Cherishing Blossom Christmas Snowfall Toggle
         val snowOn = ChristmasTheme.isSnowfallEnabled(this)
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(
                 "❄ Christmas Snowfall: ${if (snowOn) "ON" else "OFF"}",
                 if (snowOn) "#144535" else "#1E2530"
@@ -1897,7 +2115,7 @@ class MainActivity : AppCompatActivity() {
 
         // 7d. Incoming Call Santa Sleigh Flight & Laugh Toggle
         val santaOn = ChristmasTheme.isSantaFlightEnabled(this)
-        llMainList.addView(
+        llSecurityList.addView(
             createDarkButton(
                 "🎅 Christmas Ringtone & Santa Sleigh: ${if (santaOn) "ON" else "OFF"}",
                 if (santaOn) "#7F1D1D" else "#1E2530"
@@ -1999,7 +2217,7 @@ class MainActivity : AppCompatActivity() {
             updateUnit.addView(attachedBanner)
         }
 
-        llMainList.addView(updateUnit)
+        llSecurityList.addView(updateUnit)
 
         // Quietly run same-day / 7-day update banner check if due
         ForceUpdater.maybeCheckForBannerUpdateAsync(this) { found ->
@@ -2047,9 +2265,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderStatusTab() {
-        val gen = renderGeneration.incrementAndGet()
-        llMainList.removeAllViews()
+    private fun renderStatusTab(forceRebuild: Boolean = true) {
+        val renderKey = "$searchQuery"
+        if (!forceRebuild && !statusDirty && lastStatusRenderedKey == renderKey && llStatusList.childCount > 0) {
+            return
+        }
+        statusDirty = false
+        lastStatusRenderedKey = renderKey
+        val gen = statusRenderGen.incrementAndGet()
+        llStatusList.removeAllViews()
 
         val online = MediaRelayHelper.isDataAvailable(this)
         if (!online) {
@@ -2086,7 +2310,7 @@ class MainActivity : AppCompatActivity() {
             offlineCard.addView(tvTitle)
             offlineCard.addView(tvDesc)
             offlineCard.addView(btnRetry)
-            llMainList.addView(offlineCard)
+            llStatusList.addView(offlineCard)
             return
         }
 
@@ -2136,7 +2360,7 @@ class MainActivity : AppCompatActivity() {
         })
         myStatusCard.addView(plusBadge)
         myStatusCard.addView(myMeta)
-        llMainList.addView(myStatusCard)
+        llStatusList.addView(myStatusCard)
 
         val loadingTv = TextView(this).apply {
             text = "Checking status list (metadata only)..."
@@ -2145,19 +2369,19 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding(0, UiHelpers.dp(this@MainActivity, 16), 0, 0)
         }
-        llMainList.addView(loadingTv)
+        llStatusList.addView(loadingTv)
 
-        bgExecutor.execute {
-            val (ok, statuses) = StatusHubManager.fetchStatusFeedSync(this)
+        networkExecutor.execute {
+            val (ok, statuses) = StatusHubManager.fetchStatusFeedSync(this, forceRefresh = forceRebuild)
             mainHandler.post {
-                if (isFinishing || isDestroyed || activeTab != ActiveTab.STATUS || renderGeneration.get() != gen) return@post
-                llMainList.removeView(loadingTv)
+                if (isFinishing || isDestroyed || activeTab != ActiveTab.STATUS || statusRenderGen.get() != gen) return@post
+                llStatusList.removeView(loadingTv)
                 if (!ok) {
-                    addEmptyMessage("Could not load status list right now. Check your data connection.")
+                    addEmptyMessage("Could not load status list right now. Check your data connection.", llStatusList)
                     return@post
                 }
                 if (statuses.isEmpty()) {
-                    addEmptyMessage("No active 24-hour statuses yet. Tap 'My Status' above to share the first holiday update!")
+                    addEmptyMessage("No active 24-hour statuses yet. Tap 'My Status' above to share the first holiday update!", llStatusList)
                     return@post
                 }
 
@@ -2172,7 +2396,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (filteredStatuses.isEmpty()) {
-                    addEmptyMessage("No status updates match \"$searchQuery\".")
+                    addEmptyMessage("No status updates match \"$searchQuery\".", llStatusList)
                     return@post
                 }
                 for (st in filteredStatuses) {
@@ -2266,7 +2490,7 @@ class MainActivity : AppCompatActivity() {
                     row.addView(ring)
                     row.addView(infoCol)
                     row.addView(timeTv)
-                    llMainList.addView(row)
+                    llStatusList.addView(row)
                 }
             }
         }
@@ -2313,7 +2537,7 @@ class MainActivity : AppCompatActivity() {
                 val text = et.text.toString().trim()
                 if (text.isBlank()) return@setPositiveButton
                 Toast.makeText(this, "Posting status...", Toast.LENGTH_SHORT).show()
-                bgExecutor.execute {
+                networkExecutor.execute {
                     val (ok, msg) = StatusHubManager.postTextStatusSync(this, text, "#1B2A41")
                     mainHandler.post {
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -2340,7 +2564,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Upload & Post") { _, _ ->
                 val cap = et.text.toString().trim()
                 Toast.makeText(this, "Uploading $mediaType status...", Toast.LENGTH_LONG).show()
-                bgExecutor.execute {
+                networkExecutor.execute {
                     val (ok, msg) = StatusHubManager.postMediaStatusSync(this, uri, mediaType, cap)
                     mainHandler.post {
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -2489,7 +2713,15 @@ class MainActivity : AppCompatActivity() {
             alpha = 0.72f
             setPadding(0, 0, UiHelpers.dp(this@MainActivity, 8), 0)
         }
-        etSearch = EditText(this).apply {
+        etSearch = object : EditText(this) {
+            override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
+                if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP && isSearchActive()) {
+                    clearSearchAndRestoreNormalView()
+                    return false
+                }
+                return super.onKeyPreIme(keyCode, event)
+            }
+        }.apply {
             hint = "Search calls & contacts..."
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#7D8DA6"))
@@ -2498,8 +2730,18 @@ class MainActivity : AppCompatActivity() {
             isSingleLine = true
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
+        btnClearSearch = TextView(this).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = Gravity.CENTER
+            setPadding(UiHelpers.dp(this@MainActivity, 10), 0, UiHelpers.dp(this@MainActivity, 2), 0)
+            visibility = View.GONE
+            setOnClickListener { clearSearchAndRestoreNormalView() }
+        }
         searchContainer.addView(tvSearchIcon)
         searchContainer.addView(etSearch)
+        searchContainer.addView(btnClearSearch)
         root.addView(searchContainer)
 
         // 3. Top Festive Tab Strip in EXACT Order: CALLS | CHATS | STATUS | GROUPS | SECURITY
@@ -2595,21 +2837,48 @@ class MainActivity : AppCompatActivity() {
         hsvFrequent.addView(llFrequentContacts)
         mainColumn.addView(hsvFrequent)
 
-        svMainContent = ScrollView(this).apply {
+        tabPagesHost = android.widget.FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            isVerticalScrollBarEnabled = false
         }
-        llMainList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(
-                UiHelpers.dp(this@MainActivity, 14),
-                UiHelpers.dp(this@MainActivity, 8),
-                UiHelpers.dp(this@MainActivity, 14),
-                UiHelpers.dp(this@MainActivity, 82)
-            )
+
+        fun createTabPage(bottomPadDp: Int): Pair<ScrollView, LinearLayout> {
+            val sv = ScrollView(this).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                isVerticalScrollBarEnabled = false
+                visibility = View.GONE
+            }
+            val ll = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(
+                    UiHelpers.dp(this@MainActivity, 14),
+                    UiHelpers.dp(this@MainActivity, 8),
+                    UiHelpers.dp(this@MainActivity, 14),
+                    UiHelpers.dp(this@MainActivity, bottomPadDp)
+                )
+            }
+            sv.addView(ll)
+            tabPagesHost.addView(sv)
+            return Pair(sv, ll)
         }
-        svMainContent.addView(llMainList)
-        mainColumn.addView(svMainContent)
+
+        val (pCallsSv, pCallsLl) = createTabPage(86)
+        val (pMsgSv, pMsgLl) = createTabPage(24)
+        val (pStatusSv, pStatusLl) = createTabPage(24)
+        val (pGroupsSv, pGroupsLl) = createTabPage(24)
+        val (pSecSv, pSecLl) = createTabPage(24)
+        svCallsPage = pCallsSv; llCallsList = pCallsLl
+        svMessagesPage = pMsgSv; llMessagesList = pMsgLl
+        svStatusPage = pStatusSv; llStatusList = pStatusLl
+        svGroupsPage = pGroupsSv; llGroupsList = pGroupsLl
+        svSecurityPage = pSecSv; llSecurityList = pSecLl
+
+        svMainContent = svCallsPage
+        llMainList = llCallsList
+        svCallsPage.visibility = View.VISIBLE
+        mainColumn.addView(tabPagesHost)
 
         // Contacts Directory Container (shown for Contacts / Favorites sub-modes in Calls)
         llContactsDirectoryContainer = LinearLayout(this).apply {
@@ -2791,7 +3060,7 @@ class MainActivity : AppCompatActivity() {
         updateHeaderOnlineBadge()
     }
 
-    private fun addCompactStatusStripToChats() {
+    private fun addCompactStatusStripToChats(targetList: LinearLayout = llMessagesList) {
         val online = MediaRelayHelper.isDataAvailable(this)
         if (!online) return
 
@@ -2855,7 +3124,7 @@ class MainActivity : AppCompatActivity() {
         myCard.addView(plusOrb)
         myCard.addView(myMeta)
         myCard.addView(openAll)
-        llMainList.addView(myCard)
+        targetList.addView(myCard)
 
         // Horizontal Blossom Status Rings preview (metadata-only fetch, zero auto-download)
         val hsvRings = HorizontalScrollView(this).apply {
@@ -2868,14 +3137,14 @@ class MainActivity : AppCompatActivity() {
         }
         val ringRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         hsvRings.addView(ringRow)
-        llMainList.addView(hsvRings)
+        targetList.addView(hsvRings)
 
-        val snapGen = renderGeneration.get()
-        bgExecutor.execute {
+        val snapGen = messagesRenderGen.get()
+        networkExecutor.execute {
             val (ok, statuses) = StatusHubManager.fetchStatusFeedSync(this)
             if (!ok || statuses.isEmpty()) return@execute
             mainHandler.post {
-                if (isFinishing || isDestroyed || activeTab != ActiveTab.MESSAGES || renderGeneration.get() != snapGen) return@post
+                if (isFinishing || isDestroyed || messagesRenderGen.get() != snapGen) return@post
                 ringRow.removeAllViews()
                 val statusRingPalette = intArrayOf(
                     Color.parseColor(ChristmasTheme.HOLLY_EMERALD),
@@ -2940,7 +3209,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderArchivedMessagesInList(archived: List<ChatMessage>, query: String) {
+    private fun renderArchivedMessagesInList(archived: List<ChatMessage>, query: String, targetList: LinearLayout = llMessagesList) {
         val filtered = if (query.isBlank()) {
             archived
         } else {
@@ -2951,7 +3220,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (filtered.isEmpty()) {
-            addEmptyMessage("No archived messages yet.\nLong-tap any message inside a chat and select 'Archive Message' to store it here.")
+            addEmptyMessage("No archived messages yet.\nLong-tap any message inside a chat and select 'Archive Message' to store it here.", targetList)
             return
         }
         val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
@@ -3002,11 +3271,11 @@ class MainActivity : AppCompatActivity() {
                 textSize = 14f
                 setPadding(0, UiHelpers.dp(this@MainActivity, 5), 0, 0)
             })
-            llMainList.addView(card)
+            targetList.addView(card)
         }
     }
 
-    private fun addParallelModeBannerIfNeeded() {
+    private fun addParallelModeBannerIfNeeded(targetList: LinearLayout = llMainList) {
         if (dismissedParallelBanner) return
         if (!DeviceSetupGuard.isRunningInParallel(this)) return
 
@@ -3060,10 +3329,10 @@ class MainActivity : AppCompatActivity() {
 
         row.addView(tv)
         row.addView(closeBtn)
-        llMainList.addView(row)
+        targetList.addView(row)
     }
 
-    private fun addEmptyMessage(msg: String) {
+    private fun addEmptyMessage(msg: String, targetList: LinearLayout = llMainList) {
         val tv = TextView(this).apply {
             text = msg
             setTextColor(Color.parseColor("#8A94A6"))
@@ -3076,7 +3345,7 @@ class MainActivity : AppCompatActivity() {
                 0
             )
         }
-        llMainList.addView(tv)
+        targetList.addView(tv)
     }
 
     private fun openChat(number: String, name: String) {

@@ -79,6 +79,9 @@ object MessageStore {
     private var cachedMessages: List<ChatMessage>? = null
 
     @Volatile
+    private var cachedArchivedMessages: List<ChatMessage>? = null
+
+    @Volatile
     private var cachedGroups: List<SmsGroup>? = null
 
     @Volatile
@@ -310,6 +313,7 @@ object MessageStore {
     }
 
     fun getThreads(context: Context): List<ContactThread> {
+        ContactAndCallStore.prewarmContactNameCache(context)
         val all = getMessages(context)
         val grouped = LinkedHashMap<String, MutableList<ChatMessage>>()
         for (msg in all) {
@@ -332,24 +336,38 @@ object MessageStore {
 
     @Synchronized
     fun getArchivedMessages(context: Context): MutableList<ChatMessage> {
+        cachedArchivedMessages?.let { return it.toMutableList() }
         val raw = context.getSharedPreferences(PREFS_ARCHIVED_MSGS, Context.MODE_PRIVATE)
-            .getString("archived_enc", null) ?: return mutableListOf()
-        val json = SecurityVault.decrypt(raw)
-        if (json.isBlank()) return mutableListOf()
-        return try {
-            val type = object : TypeToken<List<ChatMessage>>() {}.type
-            (gson.fromJson<List<ChatMessage>>(json, type) ?: emptyList()).toMutableList()
-        } catch (_: Exception) {
-            mutableListOf()
+            .getString("archived_enc", null)
+        if (raw == null) {
+            cachedArchivedMessages = emptyList()
+            return mutableListOf()
         }
+        val json = SecurityVault.decrypt(raw)
+        if (json.isBlank()) {
+            cachedArchivedMessages = emptyList()
+            return mutableListOf()
+        }
+        val parsed: List<ChatMessage> = try {
+            val type = object : TypeToken<List<ChatMessage>>() {}.type
+            gson.fromJson<List<ChatMessage>>(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        cachedArchivedMessages = parsed
+        return parsed.toMutableList()
     }
 
     @Synchronized
     private fun saveArchivedMessages(context: Context, list: List<ChatMessage>) {
         val trimmed = list.sortedByDescending { it.timestamp }.take(500)
-        val enc = SecurityVault.encryptStrict(gson.toJson(trimmed)) ?: return
-        context.getSharedPreferences(PREFS_ARCHIVED_MSGS, Context.MODE_PRIVATE)
-            .edit().putString("archived_enc", enc).apply()
+        cachedArchivedMessages = trimmed
+        val appCtx = context.applicationContext
+        ioExecutor.execute {
+            val enc = SecurityVault.encryptStrict(gson.toJson(trimmed)) ?: return@execute
+            appCtx.getSharedPreferences(PREFS_ARCHIVED_MSGS, Context.MODE_PRIVATE)
+                .edit().putString("archived_enc", enc).apply()
+        }
     }
 
     @Synchronized
@@ -460,6 +478,7 @@ object MessageStore {
     @Synchronized
     fun clearAllInMemoryCaches() {
         cachedMessages = null
+        cachedArchivedMessages = null
         cachedGroups = null
         cachedDeletedMsgKeys = null
         cachedCallerUrl = null
@@ -1007,7 +1026,7 @@ data class CachedUpdateBanner(
 )
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.6.7"
+    const val CURRENT_VERSION = "2.6.8"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     private const val PREFS_UPDATE = "smartcomm_update_banner_prefs"
