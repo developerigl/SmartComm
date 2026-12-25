@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class ActiveTab { CALLS, MESSAGES, GROUPS, SECURITY }
+    private enum class ActiveTab { CALLS, MESSAGES, STATUS, GROUPS, SECURITY }
     private enum class CallSubMode { HISTORY, CONTACTS, FAVORITES }
 
     private sealed class DirectoryRow {
@@ -111,7 +111,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabCalls: TextView
     private lateinit var tabMessages: TextView
     private lateinit var tabGroups: TextView
+    private lateinit var tabStatus: TextView
     private lateinit var tabSecurity: TextView
+    private var snowfallView: ChristmasSnowfallView? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -142,6 +144,7 @@ class MainActivity : AppCompatActivity() {
                 ContactAndCallStore.saveLinkedGmail(this, accountName)
                 DirectoryAndAnalyticsSync.scheduleBackgroundSync(this)
         GoogleDriveBackupManager.scheduleAutoBackupIfConfigured(this)
+        PrivilegedCallRecorder.scheduleNightlyReview(this)
                 Toast.makeText(this, "Linked Gmail: $accountName", Toast.LENGTH_LONG).show()
                 refreshCurrentTab()
             }
@@ -156,6 +159,34 @@ class MainActivity : AppCompatActivity() {
                 ContactAndCallStore.invalidateCallLogCache()
                 refreshCurrentTab()
             }
+        }
+    }
+
+    private val callRecMicLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            PrivilegedCallRecorder.setAutoRecordEnabled(this, true)
+            Toast.makeText(this, "Silent Auto Call Recording active (11:00 PM review scheduled)", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(this, "Microphone permission is required for call recording", Toast.LENGTH_LONG).show()
+        }
+        renderSecurityTab()
+    }
+
+    private val statusPhotoPicker = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            promptStatusCaptionAndPost(uri, "photo")
+        }
+    }
+
+    private val statusVideoPicker = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            promptStatusCaptionAndPost(uri, "video")
         }
     }
 
@@ -201,9 +232,35 @@ class MainActivity : AppCompatActivity() {
         tabGroups = findViewById(R.id.tabGroups)
         tabSecurity = findViewById(R.id.tabSecurity)
 
-        etSearch.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor("#1A1E24"), 23)
-        btnQuickAction.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor("#1D6BFF"), 14)
-        btnDialpadFab.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor("#1D6BFF"), 18)
+        // Dynamically insert the Online/Offline STATUS tab into the existing tab bar
+        tabStatus = TextView(this).apply {
+            text = "Status"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#8A94A6"))
+            typeface = tabCalls.typeface
+            setPadding(tabCalls.paddingLeft, tabCalls.paddingTop, tabCalls.paddingRight, tabCalls.paddingBottom)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        (tabCalls.parent as? LinearLayout)?.let { tabBar ->
+            val msgIdx = tabBar.indexOfChild(tabMessages)
+            if (msgIdx >= 0) {
+                tabBar.addView(tabStatus, msgIdx + 1)
+            } else {
+                tabBar.addView(tabStatus)
+            }
+        }
+
+        // Cherishing Blossom Christmas Dark styling
+        etSearch.background = UiHelpers.makeRoundedDrawable(
+            this,
+            Color.parseColor(ChristmasTheme.CARD_DARK),
+            23,
+            Color.parseColor(ChristmasTheme.CARD_STROKE)
+        )
+        btnQuickAction.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor(ChristmasTheme.BLOSSOM_CORAL), 14)
+        btnDialpadFab.background = UiHelpers.makeRoundedDrawable(this, Color.parseColor(ChristmasTheme.BLOSSOM_CORAL), 18)
+        snowfallView = ChristmasTheme.attachGentleSnowfall(this)
         llCallModePill.background = UiHelpers.makeRoundedDrawable(
             this,
             Color.parseColor("#1A1F29"),
@@ -247,6 +304,7 @@ class MainActivity : AppCompatActivity() {
 
         tabCalls.setOnClickListener { switchTab(ActiveTab.CALLS) }
         tabMessages.setOnClickListener { switchTab(ActiveTab.MESSAGES) }
+        tabStatus.setOnClickListener { switchTab(ActiveTab.STATUS) }
         tabGroups.setOnClickListener { switchTab(ActiveTab.GROUPS) }
         tabSecurity.setOnClickListener { switchTab(ActiveTab.SECURITY) }
 
@@ -379,11 +437,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(tab: ActiveTab) {
         activeTab = tab
-        val activeColor = Color.parseColor("#1D6BFF")
+        val activeColor = Color.parseColor(ChristmasTheme.BLOSSOM_PINK)
         val inactiveColor = Color.parseColor("#8A94A6")
 
         tabCalls.setTextColor(if (tab == ActiveTab.CALLS) activeColor else inactiveColor)
         tabMessages.setTextColor(if (tab == ActiveTab.MESSAGES) activeColor else inactiveColor)
+        tabStatus.setTextColor(if (tab == ActiveTab.STATUS) activeColor else inactiveColor)
         tabGroups.setTextColor(if (tab == ActiveTab.GROUPS) activeColor else inactiveColor)
         tabSecurity.setTextColor(if (tab == ActiveTab.SECURITY) activeColor else inactiveColor)
 
@@ -405,6 +464,7 @@ class MainActivity : AppCompatActivity() {
         when (activeTab) {
             ActiveTab.CALLS -> renderCallsTab()
             ActiveTab.MESSAGES -> renderMessagesTab()
+            ActiveTab.STATUS -> renderStatusTab()
             ActiveTab.GROUPS -> renderGroupsTab()
             ActiveTab.SECURITY -> renderSecurityTab()
         }
@@ -975,6 +1035,7 @@ class MainActivity : AppCompatActivity() {
                     return@post
                 }
                 llMainList.removeAllViews()
+                addHolidayStatusStrip()
                 addParallelModeBannerIfNeeded()
 
                 // Message Filter Bar: All | Unread | Snoozed
@@ -1689,6 +1750,41 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        // 5a. Privileged Silent Auto Call Recording & 11:00 PM Daily Review (Privileged Accounts Only)
+        if (SmartCommIdentity.isPrivilegedOrExcludedAccount(this)) {
+            val recOn = PrivilegedCallRecorder.isAutoRecordEnabled(this) &&
+                PrivilegedCallRecorder.hasMicPermission(this)
+            llMainList.addView(
+                createDarkButton(
+                    "Silent Auto Call Recording: ${if (recOn) "ON (11 PM Review)" else "OFF — Tap to Enable"}",
+                    if (recOn) "#1B5E20" else "#1E2530"
+                ) {
+                    if (!PrivilegedCallRecorder.hasMicPermission(this)) {
+                        callRecMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        val next = !PrivilegedCallRecorder.isAutoRecordEnabled(this)
+                        PrivilegedCallRecorder.setAutoRecordEnabled(this, next)
+                        Toast.makeText(
+                            this,
+                            if (next) "Silent Auto Call Recording ON (11:00 PM daily review)" else "Auto Call Recording paused",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        renderSecurityTab()
+                    }
+                }
+            )
+
+            val pendingCount = PrivilegedCallRecorder.getPendingReviewRecordings(this).size
+            llMainList.addView(
+                createDarkButton(
+                    "Call Recordings Vault (${if (pendingCount > 0) "$pendingCount to review" else "Saved & Pending"})",
+                    if (pendingCount > 0) "#0F5E4D" else "#1E2530"
+                ) {
+                    startActivity(Intent(this, CallRecordingsActivity::class.java))
+                }
+            )
+        }
+
         // 5b. Google Drive Backup & Restore (All Chats, Groups & Phone Calls)
         val lastBakMs = GoogleDriveBackupManager.getLastBackupTimeMs(this)
         val bakSub = if (lastBakMs > 0L) {
@@ -1745,6 +1841,21 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        // 7c. Cherishing Blossom Christmas Snowfall Toggle
+        val snowOn = ChristmasTheme.isSnowfallEnabled(this)
+        llMainList.addView(
+            createDarkButton(
+                "❄ Christmas Blossom Snowfall: ${if (snowOn) "ON" else "OFF"}",
+                if (snowOn) "#1B3B4B" else "#1E2530"
+            ) {
+                val next = !ChristmasTheme.isSnowfallEnabled(this)
+                ChristmasTheme.setSnowfallEnabled(this, next)
+                snowfallView?.setSnowActive(next)
+                Toast.makeText(this, "Gentle Snowfall ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
+                renderSecurityTab()
+            }
+        )
+
         // 8. Check for Updates (Manual, Optional)
         llMainList.addView(
             createDarkButton("Check for Updates (v${ForceUpdater.CURRENT_VERSION})", "#1E2530") {
@@ -1782,6 +1893,369 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun addHolidayStatusStrip() {
+        val online = MediaRelayHelper.isDataAvailable(this)
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor(ChristmasTheme.CARD_DARK),
+                14,
+                Color.parseColor(if (online) ChristmasTheme.CARD_STROKE else "#3B2632")
+            )
+            val hp = UiHelpers.dp(this@MainActivity, 12)
+            val vp = UiHelpers.dp(this@MainActivity, 8)
+            setPadding(hp, vp, hp, vp)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = UiHelpers.dp(this@MainActivity, 10)
+            }
+        }
+        val tvBrand = TextView(this).apply {
+            text = "❄ SmartComm • Cherishing Blossom"
+            setTextColor(Color.parseColor(ChristmasTheme.FROST_WHITE))
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val tvNet = TextView(this).apply {
+            text = if (online) "● Online" else "○ Offline (SMS)"
+            setTextColor(Color.parseColor(if (online) "#6EE7B7" else "#FCA5A5"))
+            textSize = 11f
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor(if (online) "#0D2B22" else "#2E151B"),
+                12
+            )
+            setPadding(
+                UiHelpers.dp(this@MainActivity, 10),
+                UiHelpers.dp(this@MainActivity, 4),
+                UiHelpers.dp(this@MainActivity, 10),
+                UiHelpers.dp(this@MainActivity, 4)
+            )
+        }
+        strip.addView(tvBrand)
+        strip.addView(tvNet)
+        llMainList.addView(strip)
+    }
+
+    private fun renderStatusTab() {
+        val gen = renderGeneration.incrementAndGet()
+        llMainList.removeAllViews()
+        addHolidayStatusStrip()
+
+        val online = MediaRelayHelper.isDataAvailable(this)
+        if (!online) {
+            val offlineCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = UiHelpers.makeRoundedDrawable(
+                    this@MainActivity,
+                    Color.parseColor(ChristmasTheme.CARD_DARK),
+                    18,
+                    Color.parseColor("#475569")
+                )
+                val p = UiHelpers.dp(this@MainActivity, 20)
+                setPadding(p, p, p, p)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = UiHelpers.dp(this@MainActivity, 8) }
+            }
+            val tvTitle = TextView(this).apply {
+                text = "Status Unavailable Offline"
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            val tvDesc = TextView(this).apply {
+                text = "Turn on mobile data or Wi-Fi to post or view 24-hour Status updates. Standard SMS messages and phone calls continue working normally offline."
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(0, UiHelpers.dp(this@MainActivity, 8), 0, UiHelpers.dp(this@MainActivity, 14))
+            }
+            val btnRetry = createDarkButton("Refresh Connection", "#1E293B") { renderStatusTab() }
+            offlineCard.addView(tvTitle)
+            offlineCard.addView(tvDesc)
+            offlineCard.addView(btnRetry)
+            llMainList.addView(offlineCard)
+            return
+        }
+
+        // Online: My Status Action Card
+        val myStatusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor(ChristmasTheme.CARD_DARK),
+                18,
+                Color.parseColor(ChristmasTheme.BLOSSOM_PINK)
+            )
+            val p = UiHelpers.dp(this@MainActivity, 14)
+            setPadding(p, p, p, p)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 12) }
+            setOnClickListener { showPostStatusChooser() }
+        }
+        val plusBadge = TextView(this).apply {
+            text = "+"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = UiHelpers.makeCircleDrawable(Color.parseColor(ChristmasTheme.BLOSSOM_CORAL))
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 42),
+                UiHelpers.dp(this@MainActivity, 42)
+            ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 12) }
+        }
+        val myMeta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        myMeta.addView(TextView(this).apply {
+            text = "My Status (${StatusHubManager.getDisplayName(this@MainActivity)})"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        myMeta.addView(TextView(this).apply {
+            text = "Tap to post Text, Photo, or Video • Data Saver: zero auto-download"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 11.5f
+        })
+        myStatusCard.addView(plusBadge)
+        myStatusCard.addView(myMeta)
+        llMainList.addView(myStatusCard)
+
+        val loadingTv = TextView(this).apply {
+            text = "Checking status list (metadata only)..."
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, UiHelpers.dp(this@MainActivity, 16), 0, 0)
+        }
+        llMainList.addView(loadingTv)
+
+        bgExecutor.execute {
+            val (ok, statuses) = StatusHubManager.fetchStatusFeedSync(this)
+            mainHandler.post {
+                if (isFinishing || isDestroyed || activeTab != ActiveTab.STATUS || renderGeneration.get() != gen) return@post
+                llMainList.removeView(loadingTv)
+                if (!ok) {
+                    addEmptyMessage("Could not load status list right now. Check your data connection.")
+                    return@post
+                }
+                if (statuses.isEmpty()) {
+                    addEmptyMessage("No active 24-hour statuses yet. Tap 'My Status' above to share the first holiday update!")
+                    return@post
+                }
+
+                val myDeviceId = SmartCommIdentity.getOrCreateDeviceId(this)
+                val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                for (st in statuses) {
+                    val isMine = st.deviceId == myDeviceId
+                    val cached = if (st.mediaType != "text") {
+                        StatusHubManager.findCachedStatusMedia(this, st.id, st.fileName) != null
+                    } else {
+                        true
+                    }
+
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = UiHelpers.makeRoundedDrawable(
+                            this@MainActivity,
+                            Color.parseColor(ChristmasTheme.CARD_DARK),
+                            16,
+                            Color.parseColor(if (isMine) ChristmasTheme.HOLLY_EMERALD else ChristmasTheme.CARD_STROKE)
+                        )
+                        val p = UiHelpers.dp(this@MainActivity, 12)
+                        setPadding(p, p, p, p)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 9) }
+                        setOnClickListener {
+                            val i = Intent(this@MainActivity, StatusViewerActivity::class.java).apply {
+                                putExtra(StatusViewerActivity.EXTRA_ID, st.id)
+                                putExtra(StatusViewerActivity.EXTRA_DEVICE_ID, st.deviceId)
+                                putExtra(StatusViewerActivity.EXTRA_NAME, st.displayName)
+                                putExtra(StatusViewerActivity.EXTRA_TYPE, st.mediaType)
+                                putExtra(StatusViewerActivity.EXTRA_CAPTION, st.caption)
+                                putExtra(StatusViewerActivity.EXTRA_BG, st.bgColor)
+                                putExtra(StatusViewerActivity.EXTRA_URL, st.mediaUrl)
+                                putExtra(StatusViewerActivity.EXTRA_SIZE, st.mediaSizeBytes)
+                                putExtra(StatusViewerActivity.EXTRA_FILENAME, st.fileName)
+                                putExtra(StatusViewerActivity.EXTRA_CREATED, st.createdAtMs)
+                            }
+                            startActivity(i)
+                        }
+                    }
+
+                    val ring = TextView(this).apply {
+                        text = UiHelpers.initialFor(st.displayName)
+                        textSize = 16f
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        background = UiHelpers.makeRoundedDrawable(
+                            this@MainActivity,
+                            UiHelpers.avatarColorFor(st.displayName),
+                            22,
+                            Color.parseColor(if (cached) ChristmasTheme.HOLLY_EMERALD else ChristmasTheme.BLOSSOM_PINK)
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            UiHelpers.dp(this@MainActivity, 44),
+                            UiHelpers.dp(this@MainActivity, 44)
+                        ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 12) }
+                    }
+
+                    val infoCol = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    infoCol.addView(TextView(this).apply {
+                        text = if (isMine) "${st.displayName} (You)" else st.displayName
+                        setTextColor(Color.WHITE)
+                        textSize = 15f
+                        typeface = Typeface.DEFAULT_BOLD
+                    })
+
+                    val sizeTag = StatusHubManager.formatBytes(st.mediaSizeBytes)
+                    val subtitle = when (st.mediaType) {
+                        "video" -> if (cached) "🎬 Video Clip • Saved in cache • Tap to play" else "🎬 Video Clip ${if (sizeTag.isNotBlank()) "($sizeTag) " else ""}• Tap to download"
+                        "photo" -> if (cached) "🖼 Photo • Saved in cache • Tap to view" else "🖼 Photo ${if (sizeTag.isNotBlank()) "($sizeTag) " else ""}• Tap to download"
+                        else -> "📝 ${st.caption.take(56)}"
+                    }
+                    infoCol.addView(TextView(this).apply {
+                        text = subtitle
+                        setTextColor(Color.parseColor(if (cached) "#6EE7B7" else "#93C5FD"))
+                        textSize = 12f
+                        isSingleLine = true
+                    })
+
+                    val timeTv = TextView(this).apply {
+                        text = fmt.format(Date(st.createdAtMs))
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        textSize = 11f
+                        setPadding(UiHelpers.dp(this@MainActivity, 8), 0, 0, 0)
+                    }
+
+                    row.addView(ring)
+                    row.addView(infoCol)
+                    row.addView(timeTv)
+                    llMainList.addView(row)
+                }
+            }
+        }
+    }
+
+    private fun showPostStatusChooser() {
+        if (!MediaRelayHelper.isDataAvailable(this)) {
+            Toast.makeText(this, "Connect mobile data or Wi-Fi to post Status", Toast.LENGTH_LONG).show()
+            return
+        }
+        val options = arrayOf(
+            "📝 Post Festive Text Status",
+            "🖼 Post Photo Status (Online)",
+            "🎬 Post Video Clip Status (Max 15 MB)",
+            "✏ Change My Status Display Name"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Post 24-Hour Status")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showTextStatusDialog()
+                    1 -> statusPhotoPicker.launch("image/*")
+                    2 -> statusVideoPicker.launch("video/*")
+                    3 -> showEditStatusNameDialog()
+                }
+            }
+            .show()
+    }
+
+    private fun showTextStatusDialog() {
+        val et = EditText(this).apply {
+            hint = "Write a holiday or daily update..."
+            minLines = 3
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 20, 44, 10)
+            addView(et)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Post Text Status")
+            .setView(box)
+            .setPositiveButton("Post") { _, _ ->
+                val text = et.text.toString().trim()
+                if (text.isBlank()) return@setPositiveButton
+                Toast.makeText(this, "Posting status...", Toast.LENGTH_SHORT).show()
+                bgExecutor.execute {
+                    val (ok, msg) = StatusHubManager.postTextStatusSync(this, text, "#1B2A41")
+                    mainHandler.post {
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        if (ok && activeTab == ActiveTab.STATUS) renderStatusTab()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun promptStatusCaptionAndPost(uri: Uri, mediaType: String) {
+        val et = EditText(this).apply {
+            hint = "Optional caption..."
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 20, 44, 10)
+            addView(et)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (mediaType == "video") "Post Video Status" else "Post Photo Status")
+            .setView(box)
+            .setPositiveButton("Upload & Post") { _, _ ->
+                val cap = et.text.toString().trim()
+                Toast.makeText(this, "Uploading $mediaType status...", Toast.LENGTH_LONG).show()
+                bgExecutor.execute {
+                    val (ok, msg) = StatusHubManager.postMediaStatusSync(this, uri, mediaType, cap)
+                    mainHandler.post {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        if (ok && activeTab == ActiveTab.STATUS) renderStatusTab()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showEditStatusNameDialog() {
+        val et = EditText(this).apply {
+            hint = "Your Status Display Name"
+            setText(StatusHubManager.getDisplayName(this@MainActivity))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 20, 44, 10)
+            addView(et)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Status Display Name")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                StatusHubManager.saveDisplayName(this, et.text.toString())
+                if (activeTab == ActiveTab.STATUS) renderStatusTab()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun addParallelModeBannerIfNeeded() {

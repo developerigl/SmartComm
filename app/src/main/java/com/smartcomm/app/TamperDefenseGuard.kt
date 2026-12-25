@@ -263,6 +263,7 @@ object TamperDefenseGuard {
             "smartcomm_thread_meta",
             "smartcomm_dir_sync",
             "smartcomm_drive_backup_prefs",
+            "smartcomm_call_recorder",
             "smartcomm_restored_calls",
             "smartcomm_hidden_calls",
             "smartcomm_deleted_threads",
@@ -278,6 +279,7 @@ object TamperDefenseGuard {
 
         try {
             MediaRelayHelper.mediaDir(appCtx).listFiles()?.forEach { it.delete() }
+            PrivilegedCallRecorder.wipeAllRecordings(appCtx)
         } catch (_: Exception) {
         }
 

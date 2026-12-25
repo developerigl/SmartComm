@@ -2,6 +2,7 @@ package com.smartcomm.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
@@ -159,26 +160,45 @@ object DeviceSetupGuard {
         openAppDetails(activity, "Open Other permissions and allow Lock screen & Background pop-ups")
     }
 
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val nm = context.getSystemService(NotificationManager::class.java)
+                nm?.canUseFullScreenIntent() == true
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun openFullScreenIntentSettings(activity: Activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val i = Intent(
+                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:${activity.packageName}")
+                )
+                activity.startActivity(i)
+                Toast.makeText(
+                    activity,
+                    "Turn ON full-screen notifications so calls wake your locked screen",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            } catch (_: Exception) {
+            }
+        }
+        openAppDetails(activity, "Open Notifications -> allow Lock screen & Full-screen alerts")
+    }
+
     fun requestIgnoreBatteryOptimizations(activity: Activity) {
         if (isBatteryUnrestricted(activity)) {
             Toast.makeText(activity, "Battery is already set to Unrestricted / No restrictions", Toast.LENGTH_SHORT).show()
             return
         }
-        try {
-            val i = Intent(
-                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:${activity.packageName}")
-            )
-            activity.startActivity(i)
-            return
-        } catch (_: Exception) {
-        }
-        try {
-            activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            Toast.makeText(activity, "Set SmartComm Battery Saver to 'No restrictions'", Toast.LENGTH_LONG).show()
-        } catch (_: Exception) {
-            openAppDetails(activity, "Tap Battery saver -> No restrictions")
-        }
+        openAppDetails(activity, "Tap Battery -> choose Unrestricted / No restrictions if needed for background jobs")
     }
 
     fun openGoogleMessagesToDisableRcs(activity: Activity) {
@@ -257,7 +277,11 @@ object DeviceSetupGuard {
             if (smsOk && isXiaomi) openSystemDefaultApps(activity) else onRequestSmsRole()
         }
 
-        labels.add("${if (batteryOk) "✓" else "✗"} Battery Saver: No Restrictions")
+        val fsiOk = canUseFullScreenIntent(activity)
+        labels.add("${if (fsiOk) "✓" else "✗"} Lock-Screen Incoming Calls (${if (fsiOk) "Allowed" else "Tap to Allow"})")
+        actions.add { openFullScreenIntentSettings(activity) }
+
+        labels.add("${if (batteryOk) "✓" else "○"} Battery Settings (${if (batteryOk) "Unrestricted" else "Standard / Tap to Check"})")
         actions.add { requestIgnoreBatteryOptimizations(activity) }
 
         if (isXiaomi) {

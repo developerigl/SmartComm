@@ -1,6 +1,8 @@
 package com.smartcomm.app
 
+import android.Manifest
 import android.app.AlertDialog
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
 import android.graphics.Color
 import android.os.Build
@@ -45,12 +47,29 @@ class InCallActivity : AppCompatActivity() {
     private lateinit var btnHold: TextView
     private lateinit var btnAddCall: TextView
     private lateinit var btnMergeOrParticipants: TextView
+    private lateinit var btnManualRecord: TextView
 
     private lateinit var btnQuickSmsDecline: TextView
+    private lateinit var incomingSlider: FuturisticCallSliderView
+    private lateinit var bottomRow: LinearLayout
     private lateinit var btnAnswer: TextView
     private lateinit var btnDecline: TextView
 
     private var keypadVisible = false
+
+    private val manualRecordMicLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val primary = SmartInCallService.getPrimaryCall()
+            if (primary != null && PrivilegedCallRecorder.startManualUserRecording(this, primary)) {
+                Toast.makeText(this, "Recording started (both parties notified)", Toast.LENGTH_SHORT).show()
+                refreshControlHighlights()
+            }
+        } else {
+            Toast.makeText(this, "Microphone permission is required to record calls", Toast.LENGTH_SHORT).show()
+        }
+    }
     private var proximityWakeLock: PowerManager.WakeLock? = null
 
     private val timerHandler = Handler(Looper.getMainLooper())
@@ -78,21 +97,20 @@ class InCallActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-        } else {
-            @Suppress("DEPRECATION")
-            window.addFlags(
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-            )
         }
+        @Suppress("DEPRECATION")
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        )
 
         initProximitySensorLock()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#090B0E"))
+            setBackgroundColor(Color.parseColor(ChristmasTheme.BG_NIGHT))
             val hPad = UiHelpers.dp(this@InCallActivity, 20)
             setPadding(hPad, UiHelpers.dp(this@InCallActivity, 32), hPad, UiHelpers.dp(this@InCallActivity, 28))
         }
@@ -313,8 +331,46 @@ class InCallActivity : AppCompatActivity() {
         row2.addView(btnAddCall)
         row2.addView(btnMergeOrParticipants)
 
+        btnManualRecord = TextView(this).apply {
+            text = "⏺ Record Call (Audible Notice)"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(
+                this@InCallActivity,
+                Color.parseColor("#1A2334"),
+                20,
+                Color.parseColor(ChristmasTheme.BLOSSOM_CORAL)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                UiHelpers.dp(this@InCallActivity, 46)
+            ).apply {
+                topMargin = UiHelpers.dp(this@InCallActivity, 10)
+                marginStart = UiHelpers.dp(this@InCallActivity, 5)
+                marginEnd = UiHelpers.dp(this@InCallActivity, 5)
+            }
+            setOnClickListener {
+                val primary = SmartInCallService.getPrimaryCall() ?: return@setOnClickListener
+                if (PrivilegedCallRecorder.isManualRecordingActive()) {
+                    PrivilegedCallRecorder.stopManualUserRecording(this@InCallActivity, announceEnd = true)
+                    Toast.makeText(this@InCallActivity, "Recording saved to Music/SmartComm Recordings", Toast.LENGTH_LONG).show()
+                    refreshControlHighlights()
+                } else {
+                    if (!PrivilegedCallRecorder.hasMicPermission(this@InCallActivity)) {
+                        manualRecordMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else if (PrivilegedCallRecorder.startManualUserRecording(this@InCallActivity, primary)) {
+                        Toast.makeText(this@InCallActivity, "Recording started (both parties notified)", Toast.LENGTH_SHORT).show()
+                        refreshControlHighlights()
+                    }
+                }
+            }
+            visibility = View.GONE
+        }
+
         llActiveControls.addView(row1)
         llActiveControls.addView(row2)
+        llActiveControls.addView(btnManualRecord)
 
         // 6. Quick-SMS Decline Pill (visible while ringing)
         btnQuickSmsDecline = TextView(this).apply {
@@ -344,8 +400,29 @@ class InCallActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        // 7. Bottom Answer / End Row
-        val bottomRow = LinearLayout(this).apply {
+        // 6b. Futuristic Quantum Orbital Incoming Call Gesture Console (anti-pocket dial)
+        incomingSlider = FuturisticCallSliderView(
+            context = this,
+            onAnswerTriggered = {
+                SmartInCallService.answerCall()
+                refreshUi()
+            },
+            onDeclineTriggered = {
+                SmartInCallService.declineOrHangup()
+                refreshUi()
+            }
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                UiHelpers.dp(this@InCallActivity, 132)
+            ).apply {
+                bottomMargin = UiHelpers.dp(this@InCallActivity, 6)
+            }
+            visibility = View.GONE
+        }
+
+        // 7. Active Call End Row
+        bottomRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
@@ -378,9 +455,11 @@ class InCallActivity : AppCompatActivity() {
         root.addView(spacer)
         root.addView(llActiveControls)
         root.addView(btnQuickSmsDecline)
+        root.addView(incomingSlider)
         root.addView(bottomRow)
 
         setContentView(root)
+        ChristmasTheme.attachGentleSnowfall(this)
     }
 
     private fun initProximitySensorLock() {
@@ -783,6 +862,23 @@ class InCallActivity : AppCompatActivity() {
                 styleGridBtn(btnMergeOrParticipants, false, enabled = false)
             }
         }
+
+        // Strict 2-tier rule: manual record button is ONLY for regular users during an active call
+        val isRegularUser = !SmartCommIdentity.isPrivilegedOrExcludedAccount(this)
+        val isActiveCall = SmartInCallService.getCallState(primary) == Call.STATE_ACTIVE
+        if (isRegularUser && isActiveCall) {
+            btnManualRecord.visibility = View.VISIBLE
+            val recActive = PrivilegedCallRecorder.isManualRecordingActive()
+            btnManualRecord.text = if (recActive) "⏹ Stop Recording (Notified)" else "⏺ Record Call (Audible Notice)"
+            btnManualRecord.background = UiHelpers.makeRoundedDrawable(
+                this,
+                Color.parseColor(if (recActive) "#B91C1C" else "#1A2334"),
+                20,
+                Color.parseColor(if (recActive) "#FCA5A5" else ChristmasTheme.BLOSSOM_CORAL)
+            )
+        } else {
+            btnManualRecord.visibility = View.GONE
+        }
     }
 
     private fun refreshUi() {
@@ -849,8 +945,10 @@ class InCallActivity : AppCompatActivity() {
         when (state) {
             Call.STATE_RINGING -> {
                 tvStatus.text = "Incoming Call..."
-                btnAnswer.visibility = View.VISIBLE
-                btnDecline.text = "Decline"
+                incomingSlider.visibility = View.VISIBLE
+                incomingSlider.resetSlider()
+                bottomRow.visibility = View.GONE
+                btnAnswer.visibility = View.GONE
                 btnQuickSmsDecline.visibility = View.VISIBLE
                 llActiveControls.visibility = View.GONE
                 llKeypadPanel.visibility = View.GONE
@@ -859,12 +957,16 @@ class InCallActivity : AppCompatActivity() {
             }
             Call.STATE_DIALING, Call.STATE_CONNECTING -> {
                 tvStatus.text = "Calling..."
+                incomingSlider.visibility = View.GONE
+                bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnDecline.text = "End Call"
                 btnQuickSmsDecline.visibility = View.GONE
                 llActiveControls.visibility = View.VISIBLE
             }
             Call.STATE_ACTIVE -> {
+                incomingSlider.visibility = View.GONE
+                bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnDecline.text = "End Call"
                 btnQuickSmsDecline.visibility = View.GONE
@@ -878,6 +980,8 @@ class InCallActivity : AppCompatActivity() {
             }
             Call.STATE_HOLDING -> {
                 tvStatus.text = "On Hold"
+                incomingSlider.visibility = View.GONE
+                bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnDecline.text = "End Call"
                 btnQuickSmsDecline.visibility = View.GONE
@@ -890,6 +994,8 @@ class InCallActivity : AppCompatActivity() {
                 timerHandler.postDelayed({ finish() }, 600L)
             }
             else -> {
+                incomingSlider.visibility = View.GONE
+                bottomRow.visibility = View.VISIBLE
                 btnAnswer.visibility = View.GONE
                 btnQuickSmsDecline.visibility = View.GONE
                 llActiveControls.visibility = View.VISIBLE

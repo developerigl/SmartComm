@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Deep Winter Midnight Rounded Tile -->
+    <path
+        android:fillColor="#0D1624"
+        android:pathData="M24,8 L84,8 C92.8,8 100,15.2 100,24 L100,84 C100,92.8 92.8,100 84,100 L24,100 C15.2,100 8,92.8 8,84 L8,24 C8,15.2 15.2,8 24,8 Z" />
+
+    <!-- Subtle Inner Frost Glow Rim -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeAlpha="0.38"
+        android:strokeWidth="2.0"
+        android:pathData="M24,10 L84,10 C91.7,10 98,16.3 98,24 L98,84 C98,91.7 91.7,98 84,98 L24,98 C16.3,98 10,91.7 10,84 L10,24 C10,16.3 16.3,10 24,10 Z" />
+
+    <!-- Crisp White Christmas Snow Cap Across Top -->
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M14,25 C14,15 21,9 32,9 L76,9 C87,9 94,15 94,25 C90,29 84,26 78,29 C72,32 65,25 57,28 C49,31 41,24 33,28 C26,31 19,29 14,25 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M16,22 C16,14 23,9 33,9 L75,9 C85,9 92,14 92,22 C87,25 81,22 75,25 C68,28 62,21 54,24 C46,27 39,21 31,24 C25,26 19,25 16,22 Z" />
+
+    <!-- Soft Twinkling Snow Dots -->
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.80" android:pathData="M24,38 m-1.5,0 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0" />
+    <path android:fillColor="#BAE6FD" android:fillAlpha="0.70" android:pathData="M82,36 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+    <path android:fillColor="#FBCFE8" android:fillAlpha="0.75" android:pathData="M21,74 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.60" android:pathData="M48,33 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
+
+    <!-- Glowing Ice-Cyan Letter S (Outer Glow + Crisp Core) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeAlpha="0.45"
+        android:strokeWidth="10.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M49,43 C49,38 43,36 37,36 C30,36 25,40 25,45.5 C25,51.5 31,53.5 38,55.5 C45,57.5 50,60 50,66 C50,72 44,76 36,76 C29,76 24,73 23,68.5" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E0F7FF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M49,43 C49,38 43,36 37,36 C30,36 25,40 25,45.5 C25,51.5 31,53.5 38,55.5 C45,57.5 50,60 50,66 C50,72 44,76 36,76 C29,76 24,73 23,68.5" />
+
+    <!-- Glowing Festive Blossom-Coral Letter C (Outer Glow + Crisp Core) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FB7185"
+        android:strokeAlpha="0.45"
+        android:strokeWidth="10.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M83,44 C79.5,38.5 73.5,36 67.5,36 C57.5,36 52,44.5 52,56 C52,67.5 57.5,76 67.5,76 C73.5,76 79.5,73.5 83,68" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFE4E9"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M83,44 C79.5,38.5 73.5,36 67.5,36 C57.5,36 52,44.5 52,56 C52,67.5 57.5,76 67.5,76 C73.5,76 79.5,73.5 83,68" />
+
+    <!-- Evergreen Holly Leaves (Bottom-Right Corner) -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M80,82 C84,74 92,72 96,74 C94,80 88,85 80,82 Z" />
+    <path
+        android:fillColor="#059669"
+        android:pathData="M78,84 C74,90 75,96 79,98 C84,94 85,88 78,84 Z" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M82,84 C88,85 94,89 96,94 C90,95 84,91 82,84 Z" />
+
+    <!-- Cherishing Winter Blossom Flower (5 Soft Pink Petals + Warm Gold Center) -->
+    <path android:fillColor="#FBCFE8" android:pathData="M80,76 C78,72 82,72 80,76 Z" />
+    <path android:fillColor="#F9A8D4" android:pathData="M80,76 m-3.6,-4.2 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" />
+    <path android:fillColor="#FBCFE8" android:pathData="M84.4,81 m-3.4,0 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" />
+    <path android:fillColor="#F9A8D4" android:pathData="M82.4,86.2 m-3.4,0 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" />
+    <path android:fillColor="#FBCFE8" android:pathData="M76.8,86.2 m-3.4,0 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" />
+    <path android:fillColor="#F9A8D4" android:pathData="M75.2,81 m-3.4,0 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" />
+    <path android:fillColor="#FDE047" android:pathData="M80,82 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+</vector>

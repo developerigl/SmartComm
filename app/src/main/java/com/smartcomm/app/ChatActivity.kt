@@ -209,6 +209,7 @@ class ChatActivity : AppCompatActivity() {
         SecurityVault.applyScreenProtection(this)
         if (TamperDefenseGuard.enforceOrShowLockScreen(this)) return
         setContentView(R.layout.activity_chat)
+        ChristmasTheme.attachGentleSnowfall(this)
 
         chatFontSizeSp = getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
             .getFloat(KEY_FONT_SP, 15f)
@@ -1268,10 +1269,8 @@ class ChatActivity : AppCompatActivity() {
                         cachedFile != null -> "$typeLabel • Tap to open"
                         media.remoteUrl.startsWith("https://") && activeDownloads.contains(msg.id) ->
                             "Downloading $typeLabel over data..."
-                        media.remoteUrl.startsWith("https://") && MediaRelayHelper.isDataAvailable(this) -> {
-                            triggerMediaDownload(msg, media)
-                            "Downloading $typeLabel over data..."
-                        }
+                        media.remoteUrl.startsWith("https://") && MediaRelayHelper.isDataAvailable(this) ->
+                            "⬇ Tap to download $typeLabel (Data Saver)"
                         media.remoteUrl.startsWith("https://") -> "Turn on data & tap to download $typeLabel"
                         else -> "$typeLabel attached locally"
                     }

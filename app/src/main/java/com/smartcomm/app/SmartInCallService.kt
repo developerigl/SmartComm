@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Handler
+import android.app.Notification
 import android.os.Looper
+import android.os.PowerManager
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
@@ -26,6 +28,7 @@ class SmartInCallService : InCallService() {
 
     companion object {
         private const val CHANNEL_CALLS = "smartcomm_active_calls"
+        private const val CHANNEL_INCOMING = "smartcomm_incoming_ringing_v2"
         private const val NOTIF_ID = 9901
         private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -315,8 +318,12 @@ class SmartInCallService : InCallService() {
 
     private val callCallback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
-            if (state == Call.STATE_ACTIVE || state == Call.STATE_DISCONNECTED) {
+            if (state == Call.STATE_ACTIVE) {
                 CallerIdOverlayHelper.dismiss(applicationContext)
+                PrivilegedCallRecorder.onCallBecameActive(applicationContext, call)
+            } else if (state == Call.STATE_DISCONNECTED) {
+                CallerIdOverlayHelper.dismiss(applicationContext)
+                PrivilegedCallRecorder.stopActiveRecording(applicationContext)
             }
             updateCallNotification()
             onCallUpdated?.invoke()
@@ -343,6 +350,7 @@ class SmartInCallService : InCallService() {
     }
 
     override fun onDestroy() {
+        PrivilegedCallRecorder.stopActiveRecording(applicationContext)
         cancelCallNotification()
         CallerIdOverlayHelper.dismiss(applicationContext)
         activeCalls.clear()
@@ -371,10 +379,18 @@ class SmartInCallService : InCallService() {
             CallerIdOverlayHelper.lookupAndShowForIncoming(applicationContext, number)
         }
 
+        if (isRinging) {
+            wakeScreenBrieflyForIncomingCall()
+        } else if (getCallState(call) == Call.STATE_ACTIVE) {
+            PrivilegedCallRecorder.onCallBecameActive(applicationContext, call)
+        }
+
         updateCallNotification()
 
         val uiIntent = Intent(this, InCallActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         }
         try {
             startActivity(uiIntent)
@@ -388,6 +404,7 @@ class SmartInCallService : InCallService() {
         call.unregisterCallback(callCallback)
         activeCalls.remove(call)
         if (getTopLevelCalls().isEmpty()) {
+            PrivilegedCallRecorder.stopActiveRecording(applicationContext)
             cancelCallNotification()
             CallerIdOverlayHelper.dismiss(applicationContext)
         } else {
@@ -421,18 +438,25 @@ class SmartInCallService : InCallService() {
         }
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val targetChannel = if (isRinging) CHANNEL_INCOMING else CHANNEL_CALLS
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_CALLS,
-                    "Phone Calls",
-                    NotificationManager.IMPORTANCE_HIGH
-                )
-            )
+            val ch = NotificationChannel(
+                targetChannel,
+                if (isRinging) "Incoming Calls (Full Screen)" else "Ongoing Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            nm.createNotificationChannel(ch)
         }
 
         val fullIntent = Intent(this, InCallActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         }
         val fullPending = PendingIntent.getActivity(
             this,
@@ -441,18 +465,39 @@ class SmartInCallService : InCallService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notif = NotificationCompat.Builder(this, CHANNEL_CALLS)
+        val builder = NotificationCompat.Builder(this, targetChannel)
             .setSmallIcon(android.R.drawable.sym_action_call)
             .setContentTitle(name)
             .setContentText(subText)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setAutoCancel(false)
             .setContentIntent(fullPending)
-            .setFullScreenIntent(fullPending, isRinging)
-            .build()
 
-        nm.notify(NOTIF_ID, notif)
+        if (isRinging) {
+            builder.setFullScreenIntent(fullPending, true)
+        }
+
+        nm.notify(NOTIF_ID, builder.build())
+    }
+
+    private fun wakeScreenBrieflyForIncomingCall() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (!pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "SmartComm:IncomingCallScreenWake"
+                )
+                wl.acquire(6000L)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun cancelCallNotification() {

@@ -939,7 +939,7 @@ class GroupSchedulerWorker(appContext: Context, params: WorkerParameters) :
 }
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.5.6"
+    const val CURRENT_VERSION = "2.6.1"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     // Manual, optional update check — only runs when the user taps "Check for Updates"
@@ -996,10 +996,10 @@ object ForceUpdater {
                     if (!activity.isFinishing && !activity.isDestroyed) {
                         AlertDialog.Builder(activity)
                             .setTitle("Update Available (v$latestTag)")
-                            .setMessage("SmartComm v$latestTag is ready to install. You can update now or stay on v$CURRENT_VERSION.")
+                            .setMessage("SmartComm v$latestTag is ready. Tapping Update Now opens your browser to download SmartComm.apk safely.")
                             .setCancelable(true)
                             .setPositiveButton("Update Now") { _, _ ->
-                                downloadVerifyAndInstall(activity, apkUrl, shaUrl)
+                                openDownloadInBrowser(activity, apkUrl)
                             }
                             .setNegativeButton("Later", null)
                             .show()
@@ -1042,51 +1042,24 @@ object ForceUpdater {
             url.startsWith("https://objects.githubusercontent.com/")
     }
 
-    private fun downloadVerifyAndInstall(activity: Activity, apkUrl: String, shaUrl: String) {
-        Toast.makeText(activity, "Downloading update...", Toast.LENGTH_LONG).show()
-        Thread {
-            val outFile = File(activity.externalCacheDir, "smartcomm-update.apk")
-            try {
-                if (!isAllowedUpdateUrl(shaUrl)) {
-                    showBlockedDialog(activity, "Update integrity check unavailable. Update blocked.")
-                    return@Thread
-                }
-
-                URL(apkUrl).openStream().use { input ->
-                    outFile.outputStream().use { output -> input.copyTo(output) }
-                }
-
-                val expectedHash = URL(shaUrl).readText().trim().split(Regex("\\s+")).firstOrNull().orEmpty()
-                val actualHash = SecurityVault.sha256File(outFile)
-                if (expectedHash.length != 64 || !expectedHash.equals(actualHash, ignoreCase = true)) {
-                    outFile.delete()
-                    showBlockedDialog(activity, "Update integrity verification failed. File deleted.")
-                    return@Thread
-                }
-
-                if (!SecurityVault.verifyApkSignatureMatchesCurrent(activity, outFile)) {
-                    outFile.delete()
-                    showBlockedDialog(activity, "Signature mismatch. Update blocked.")
-                    return@Thread
-                }
-
-                val apkUri = FileProvider.getUriForFile(
-                    activity,
-                    "${activity.packageName}.fileprovider",
-                    outFile
-                )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                activity.runOnUiThread { activity.startActivity(installIntent) }
-            } catch (e: Exception) {
-                outFile.delete()
-                activity.runOnUiThread {
-                    Toast.makeText(activity, "Update failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+    private fun openDownloadInBrowser(activity: Activity, apkUrl: String) {
+        if (!isAllowedUpdateUrl(apkUrl)) {
+            showBlockedDialog(activity, "Untrusted update link blocked.")
+            return
+        }
+        try {
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-        }.start()
+            activity.startActivity(browserIntent)
+            Toast.makeText(
+                activity,
+                "Downloading SmartComm update in browser — tap the downloaded APK to install",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (e: Exception) {
+            Toast.makeText(activity, "Could not open browser: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showBlockedDialog(activity: Activity, reason: String) {
