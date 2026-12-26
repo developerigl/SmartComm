@@ -31,6 +31,8 @@ import android.view.Gravity
 import androidx.activity.OnBackPressedCallback
 import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -95,6 +97,8 @@ class MainActivity : AppCompatActivity() {
     private val statusRenderGen = AtomicLong(0L)
     private val renderGeneration = AtomicLong(0L)
     private var pendingSearchRunnable: Runnable? = null
+    private var lastSearchClearedAtMs: Long = 0L
+    private val searchCooldownResetRunnable = Runnable { updateSearchBackState() }
 
     // Per-tab dirty flags & rendered keys for microsecond (0 ms) visibility-flip switching
     private var callsDirty = true
@@ -270,12 +274,16 @@ class MainActivity : AppCompatActivity() {
 
         searchBackCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
-                if (isSearchActive()) {
+                if (isSearchActive() || etSearch.hasFocus()) {
                     clearSearchAndRestoreNormalView()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                    return
                 }
+                if (SystemClock.uptimeMillis() - lastSearchClearedAtMs < 450L) {
+                    // Swallow any duplicate back event dispatched right after clearing search
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
             }
         }
         onBackPressedDispatcher.addCallback(this, searchBackCallback)
@@ -290,6 +298,7 @@ class MainActivity : AppCompatActivity() {
                 searchQuery = nextQuery
                 updateSearchBackState()
                 pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        mainHandler.removeCallbacks(searchCooldownResetRunnable)
                 if (!changed) return
                 if (nextQuery.isEmpty()) {
                     // Instant 0ms restore when search is cleared
@@ -389,6 +398,7 @@ class MainActivity : AppCompatActivity() {
                 initialIntentHandled = true
                 handleExternalIntent(intent)
             }
+            updateSearchBackState()
             refreshCurrentTab(forceRebuild = true)
             prewarmAdjacentTabInBackground()
             ForceUpdater.maybeCheckForBannerUpdateAsync(this) { banner ->
@@ -578,32 +588,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isSearchActive(): Boolean =
-        searchQuery.isNotEmpty() || etSearch.text?.isNotEmpty() == true
+        searchQuery.isNotEmpty() || (::etSearch.isInitialized && etSearch.text?.isNotEmpty() == true)
 
     private fun updateSearchBackState() {
         val hasText = isSearchActive()
-        btnClearSearch.visibility = if (hasText) View.VISIBLE else View.GONE
+        val inCooldown = (SystemClock.uptimeMillis() - lastSearchClearedAtMs) < 450L
+        if (::btnClearSearch.isInitialized) {
+            btnClearSearch.visibility = if (hasText) View.VISIBLE else View.GONE
+        }
         if (::searchBackCallback.isInitialized) {
-            searchBackCallback.isEnabled = hasText
+            searchBackCallback.isEnabled = hasText || (::etSearch.isInitialized && etSearch.hasFocus()) || inCooldown
         }
     }
 
     private fun clearSearchAndRestoreNormalView() {
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
-        val hadQuery = searchQuery.isNotEmpty() || etSearch.text?.isNotEmpty() == true
+        mainHandler.removeCallbacks(searchCooldownResetRunnable)
+        val hadQuery = isSearchActive()
+        lastSearchClearedAtMs = SystemClock.uptimeMillis()
         searchQuery = ""
-        if (etSearch.text?.isNotEmpty() == true) {
+        if (::etSearch.isInitialized && etSearch.text?.isNotEmpty() == true) {
             etSearch.setText("")
         }
-        etSearch.clearFocus()
-        try {
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.hideSoftInputFromWindow(etSearch.windowToken, 0)
-        } catch (_: Exception) {
+        if (::etSearch.isInitialized) {
+            etSearch.clearFocus()
+            try {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(etSearch.windowToken, 0)
+            } catch (_: Exception) {
+            }
         }
         updateSearchBackState()
+        mainHandler.postDelayed(searchCooldownResetRunnable, 460L)
         if (hadQuery) {
             refreshCurrentTab(forceRebuild = true)
+            try {
+                svMainContent.scrollTo(0, 0)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -2750,9 +2772,14 @@ class MainActivity : AppCompatActivity() {
         }
         etSearch = object : EditText(this) {
             override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
-                if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP && isSearchActive()) {
-                    clearSearchAndRestoreNormalView()
-                    return false
+                if (keyCode == KeyEvent.KEYCODE_BACK && (isSearchActive() || hasFocus())) {
+                    if (event?.action == KeyEvent.ACTION_DOWN) {
+                        return true // Consume DOWN so Activity never tracks an app-exit back gesture
+                    }
+                    if (event?.action == KeyEvent.ACTION_UP) {
+                        clearSearchAndRestoreNormalView()
+                        return true // Fully consumed: clears search, hides keyboard, restores normal page without closing app!
+                    }
                 }
                 return super.onKeyPreIme(keyCode, event)
             }
@@ -2763,14 +2790,41 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             background = null
             isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    try {
+                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                        imm?.hideSoftInputFromWindow(windowToken, 0)
+                    } catch (_: Exception) {
+                    }
+                    clearFocus()
+                    updateSearchBackState()
+                    true
+                } else {
+                    false
+                }
+            }
         }
         btnClearSearch = TextView(this).apply {
             text = "✕"
-            textSize = 14f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(UiHelpers.dp(this@MainActivity, 10), 0, UiHelpers.dp(this@MainActivity, 2), 0)
+            background = UiHelpers.makeRoundedDrawable(
+                this@MainActivity,
+                Color.parseColor("#2D425E"),
+                15,
+                Color.parseColor(ChristmasTheme.ICE_CYAN)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 28),
+                UiHelpers.dp(this@MainActivity, 28)
+            ).apply {
+                marginStart = UiHelpers.dp(this@MainActivity, 8)
+            }
             visibility = View.GONE
             setOnClickListener { clearSearchAndRestoreNormalView() }
         }

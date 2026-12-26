@@ -1026,7 +1026,7 @@ data class CachedUpdateBanner(
 )
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.6.8"
+    const val CURRENT_VERSION = "2.6.9"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     private const val PREFS_UPDATE = "smartcomm_update_banner_prefs"
