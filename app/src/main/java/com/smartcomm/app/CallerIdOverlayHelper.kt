@@ -449,7 +449,7 @@ object CallerIdOverlayHelper {
                     background = SnowCapCardDrawable(
                         appCtx,
                         fillColor = Color.parseColor(ChristmasTheme.BG_NIGHT),
-                        strokeColor = Color.parseColor(ChristmasTheme.ICE_CYAN),
+                        strokeColor = Color.parseColor(ChristmasTheme.WARM_GOLD),
                         cornerDp = 20f,
                         showSnowCap = true
                     )
@@ -497,7 +497,7 @@ object CallerIdOverlayHelper {
                     }
                 }
                 infoCol.addView(TextView(appCtx).apply {
-                    text = "❄ SmartComm • INCOMING CALL"
+                    text = "✨ SmartComm • INCOMING CALL"
                     textSize = 11f
                     setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
                 })

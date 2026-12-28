@@ -260,21 +260,14 @@ class FuturisticCallSliderView(
         )
         canvas.drawRoundRect(trackRect, halfH, halfH, trackBorderPaint)
 
-        // 2. Crisp Frosted White Snow Caps Perched on Left & Right Top Edges of Capsule
-        snowPaint.color = Color.argb(225, 240, 249, 255)
-        val leftSnow = Path().apply {
-            moveTo(margin + dpF(26f), cy - halfH + dpF(1f))
-            quadTo(margin + dpF(58f), cy - halfH - dpF(7f), margin + dpF(88f), cy - halfH + dpF(1f))
-            quadTo(margin + dpF(62f), cy - halfH + dpF(7f), margin + dpF(26f), cy - halfH + dpF(1f))
-        }
-        canvas.drawPath(leftSnow, snowPaint)
-
-        val rightSnow = Path().apply {
-            moveTo(width - margin - dpF(92f), cy - halfH + dpF(1f))
-            quadTo(width - margin - dpF(56f), cy - halfH - dpF(7f), width - margin - dpF(24f), cy - halfH + dpF(1f))
-            quadTo(width - margin - dpF(56f), cy - halfH + dpF(7f), width - margin - dpF(92f), cy - halfH + dpF(1f))
-        }
-        canvas.drawPath(rightSnow, snowPaint)
+        // 2. Champagne-Gold New Year Shimmer Accents along Top Left & Right Capsule Shoulders
+        snowPaint.shader = LinearGradient(
+            margin + dpF(24f), cy - halfH, width - margin - dpF(24f), cy - halfH,
+            intArrayOf(Color.TRANSPARENT, Color.argb(220, 245, 196, 81), Color.argb(240, 254, 243, 199), Color.argb(220, 56, 189, 248), Color.TRANSPARENT),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(margin + dpF(28f), cy - halfH, width - margin - dpF(28f), cy - halfH + dpF(2.6f), dpF(2f), dpF(2f), snowPaint)
+        snowPaint.shader = null
 
         // 3. Active Energy Beam when sliding
         if (abs(dragFraction) > 0.03f) {

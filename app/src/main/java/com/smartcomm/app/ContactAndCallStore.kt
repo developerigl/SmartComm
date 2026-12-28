@@ -684,6 +684,10 @@ object ContactAndCallStore {
                     Telephony.Sms.DATE,
                     Telephony.Sms.SUBSCRIPTION_ID
                 )
+                val syncPrefs = appCtx.getSharedPreferences(PREFS_ACCOUNT, Context.MODE_PRIVATE)
+                val fullHistoryDone = syncPrefs.getBoolean("full_sms_history_imported_v270", false)
+                val scanLimit = if (!fullHistoryDone || existing.size < 150) 2500 else 300
+
                 appCtx.contentResolver.query(
                     Telephony.Sms.CONTENT_URI,
                     projection,
@@ -693,7 +697,7 @@ object ContactAndCallStore {
                 )?.use { cursor ->
                     val subColIdx = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
                     var count = 0
-                    while (cursor.moveToNext() && count < 100) {
+                    while (cursor.moveToNext() && count < scanLimit) {
                         val address = cursor.getString(0) ?: continue
                         val body = cursor.getString(1) ?: ""
                         val type = cursor.getInt(2)
@@ -731,9 +735,12 @@ object ContactAndCallStore {
                         count++
                     }
                 }
+                if (!fullHistoryDone) {
+                    syncPrefs.edit().putBoolean("full_sms_history_imported_v270", true).apply()
+                }
                 if (changed) {
                     existing.sortByDescending { it.timestamp }
-                    MessageStore.saveAllMessages(appCtx, existing.take(400))
+                    MessageStore.saveAllMessages(appCtx, existing.take(2500))
                     SmartRouter.notifyUi(appCtx)
                 }
             } catch (_: Exception) {

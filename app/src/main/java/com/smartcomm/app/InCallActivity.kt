@@ -288,7 +288,7 @@ class InCallActivity : AppCompatActivity() {
         }
 
         tvRingtoneSub = TextView(this).apply {
-            text = "Ringtone: Santa Claus Laughter • Ringing"
+            text = "✨ New Year 2027 Fireworks & Chime • Ringing"
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
@@ -1107,13 +1107,13 @@ class InCallActivity : AppCompatActivity() {
         val state = SmartInCallService.getCallState(call)
         when (state) {
             Call.STATE_RINGING -> {
-                headerBanner.bannerText = "SmartComm • Incoming Call ❄"
+                headerBanner.bannerText = "SmartComm • Happy New Year 2027 ✨"
                 tvStatus.text = "INCOMING CALL..."
                 tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
                 if (ChristmasTheme.isSantaFlightEnabled(this)) {
                     santaSleighView.startFlightWithLaugh()
                     tvRingtoneSub.text = if (ChristmasTheme.isChristmasNewYearSeason()) {
-                        "Ringtone: Santa Claus Laughter • Ringing"
+                        "✨ New Year 2027 Fireworks & Chime • Ringing"
                     } else {
                         "SmartComm • Ringing"
                     }

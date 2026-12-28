@@ -32,6 +32,10 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.io.FileOutputStream
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -92,6 +96,23 @@ object MessageStore {
 
     @Volatile
     private var cachedCallerKey: String? = null
+    private val lastSendErrors = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var latestGlobalSendError: String = ""
+
+    fun setLastSendError(msgId: String, reason: String?) {
+        if (reason.isNullOrBlank()) {
+            lastSendErrors.remove(msgId)
+        } else {
+            val clean = reason.trim()
+            lastSendErrors[msgId] = clean
+            latestGlobalSendError = clean
+        }
+    }
+
+    fun getLastSendError(msgId: String): String = lastSendErrors[msgId].orEmpty()
+
+    fun getLastSendErrorLatest(): String = latestGlobalSendError
 
     fun messageFingerprint(sender: String, timestamp: Long, body: String): String =
         "${ContactAndCallStore.normalizeNumber(sender)}_${timestamp / 3000}_${body.take(24)}"
@@ -131,7 +152,7 @@ object MessageStore {
         list.removeAll { it.id == msg.id }
         list.add(0, msg)
         list.sortByDescending { it.timestamp }
-        saveAllMessages(context, list.take(1500))
+        saveAllMessages(context, list.take(2500))
     }
 
     @Synchronized
@@ -616,16 +637,15 @@ object SmartRouter {
         }
 
         if (attachmentUri != null) {
-            val resolvedMime = attachmentMime
-                ?: context.contentResolver.getType(attachmentUri)
-                ?: "*/*"
+            val resolverMime = try { context.contentResolver.getType(attachmentUri)?.trim() } catch (_: Exception) { null }
+            val fileName = AttachmentSheet.getDisplayName(context, attachmentUri)
+            val resolvedMime = resolveConcreteMimeType(resolverMime, attachmentMime, fileName)
             val mediaType = when {
                 resolvedMime.startsWith("image/") -> "photo"
                 resolvedMime.startsWith("video/") -> "video"
                 resolvedMime.startsWith("audio/") -> "audio"
                 else -> "doc"
             }
-            val fileName = AttachmentSheet.getDisplayName(context, attachmentUri)
             val cachedFile = MediaRelayHelper.cacheLocalCopy(context, attachmentUri, msgId, fileName)
             if (cachedFile == null) {
                 postToast(context, "Could not read selected file")
@@ -740,34 +760,63 @@ object SmartRouter {
     ) {
         Thread {
             if (!MediaRelayHelper.isRelayConfigured(context)) {
-                if (!silent) {
-                    postToast(context, "Attachment saved locally — waiting for media service.")
-                }
+                val err = "Media relay URL/key missing in build secrets"
+                MessageStore.setLastSendError(msgId, err)
+                if (!silent) postToast(context, "Cannot send media: $err")
                 notifyUi(context)
                 return@Thread
             }
 
             if (!MediaRelayHelper.isDataAvailable(context)) {
+                MessageStore.setLastSendError(msgId, "No internet data — waiting to auto-retry")
                 scheduleRetryInFiveMinutes(context)
-                if (!silent) {
-                    postToast(context, "No internet data — queued to send automatically when data returns")
-                }
+                if (!silent) postToast(context, "No internet data — queued to send automatically when data returns")
                 notifyUi(context)
                 return@Thread
             }
 
-            val remoteUrl = MediaRelayHelper.uploadFileOverData(context, cachedFile, mimeType, fileName)
+            var uploadFile = cachedFile
+            var uploadMime = resolveConcreteMimeType(mimeType, null, fileName)
+            var uploadName = fileName
+
+            if (mediaType == "photo" && cachedFile.length() > 1_200_000L) {
+                val compressed = compressLargePhotoForRelay(context, cachedFile, msgId)
+                if (compressed != null) {
+                    uploadFile = compressed
+                    uploadMime = "image/jpeg"
+                    if (!uploadName.endsWith(".jpg", ignoreCase = true) && !uploadName.endsWith(".jpeg", ignoreCase = true)) {
+                        uploadName = uploadName.substringBeforeLast(".") + ".jpg"
+                    }
+                }
+            }
+
+            val maxBytes = 24L * 1024L * 1024L
+            if (uploadFile.length() > maxBytes) {
+                val mb = String.format(java.util.Locale.US, "%.1f", uploadFile.length() / (1024.0 * 1024.0))
+                val err = "File is $mb MB (max 24 MB for media relay) — trim or compress video"
+                MessageStore.setLastSendError(msgId, err)
+                if (!silent) postToast(context, err)
+                notifyUi(context)
+                return@Thread
+            }
+
+            MessageStore.setLastSendError(msgId, null)
+            val remoteUrl = MediaRelayHelper.uploadFileOverData(context, uploadFile, uploadMime, uploadName)
+            if (uploadFile !== cachedFile) {
+                try { uploadFile.delete() } catch (_: Exception) {}
+            }
+
             if (remoteUrl.isNullOrBlank()) {
+                val detail = MediaRelayHelper.lastUploadError.ifBlank { "relay upload failed (open Security -> Test Media Relay)" }
+                MessageStore.setLastSendError(msgId, "Upload failed: $detail")
                 scheduleRetryInFiveMinutes(context)
-                if (!silent) {
-                    val detail = MediaRelayHelper.lastUploadError.ifBlank { "will retry automatically" }
-                    postToast(context, "Upload paused ($detail)")
-                }
+                if (!silent) postToast(context, "Upload failed: $detail")
                 notifyUi(context)
                 return@Thread
             }
 
-            val remotePayload = MediaRelayHelper.encodePayload(mediaType, fileName, remoteUrl, caption)
+            MessageStore.setLastSendError(msgId, null)
+            val remotePayload = MediaRelayHelper.encodePayload(mediaType, uploadName, remoteUrl, caption)
             dispatchSmsPayload(
                 context = context,
                 recipient = recipient,
@@ -914,11 +963,111 @@ object SmartRouter {
                     }
                 }.start()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            val smsErr = e.message?.take(90)?.ifBlank { e.javaClass.simpleName } ?: "SMS carrier send failed"
+            MessageStore.setLastSendError(msgId, "SMS delivery error: $smsErr")
             MessageStore.updateMessageStatus(context, msgId, MessageStatus.QUEUED_RETRY)
             scheduleRetryInFiveMinutes(context)
             notifyUi(context)
         }
+    }
+
+    fun runMediaRelayDiagnosticAsync(context: Context, onResult: (String) -> Unit) {
+        val appCtx = context.applicationContext
+        Thread {
+            val report = StringBuilder()
+            val configured = MediaRelayHelper.isRelayConfigured(appCtx)
+            val dataOk = MediaRelayHelper.isDataAvailable(appCtx)
+            val baseUrl = MediaRelayHelper.getRelayUrl(appCtx).trim().trimEnd('/')
+            val hasKey = MediaRelayHelper.getRelayKey(appCtx).trim().isNotBlank()
+
+            report.append("1. Internet Data/Wi-Fi: ").append(if (dataOk) "OK" else "OFFLINE").append("\n")
+            report.append("2. Relay Configured: ").append(if (configured) "YES" else "NO (missing MEDIA_RELAY_URL or MEDIA_RELAY_KEY)").append("\n")
+            report.append("3. Relay Endpoint: ").append(if (baseUrl.startsWith("https://")) baseUrl else "(not set)").append("\n")
+            report.append("4. Relay Auth Key: ").append(if (hasKey) "Present" else "EMPTY").append("\n")
+
+            if (!configured || !dataOk) {
+                Handler(Looper.getMainLooper()).post { onResult(report.toString()) }
+                return@Thread
+            }
+
+            try {
+                val hConn = URL("$baseUrl/health").openConnection() as HttpURLConnection
+                hConn.connectTimeout = 8000; hConn.readTimeout = 8000
+                val hCode = hConn.responseCode
+                val hBody = try { (if (hCode in 200..299) hConn.inputStream else hConn.errorStream)?.bufferedReader()?.readText()?.take(140).orEmpty() } catch (_: Exception) { "" }
+                report.append("5. Worker /health: HTTP ").append(hCode)
+                if (hBody.isNotBlank()) report.append(" (").append(hBody).append(")")
+                report.append("\n")
+            } catch (e: Exception) {
+                report.append("5. Worker /health: FAILED (").append(e.message ?: e.javaClass.simpleName).append(")\n")
+            }
+
+            val tmp = File(appCtx.cacheDir, "sc_diag_probe.txt")
+            try {
+                tmp.writeText("smartcomm_probe")
+                val uploadedUrl = MediaRelayHelper.uploadFileOverData(appCtx, tmp, "text/plain", "probe.txt")
+                if (!uploadedUrl.isNullOrBlank()) {
+                    report.append("6. Live Upload Test: SUCCESS\n   URL: ").append(uploadedUrl.take(75))
+                } else {
+                    report.append("6. Live Upload Test: FAILED\n   Reason: ").append(MediaRelayHelper.lastUploadError.ifBlank { "Unknown error" })
+                }
+            } catch (e: Exception) {
+                report.append("6. Live Upload Test: ERROR (").append(e.message ?: e.javaClass.simpleName).append(")")
+            } finally {
+                try { tmp.delete() } catch (_: Exception) {}
+            }
+            Handler(Looper.getMainLooper()).post { onResult(report.toString()) }
+        }.start()
+    }
+
+    private fun resolveConcreteMimeType(primaryMime: String?, fallbackMime: String?, fileName: String): String {
+        val p = primaryMime?.trim().orEmpty()
+        if (p.isNotEmpty() && !p.endsWith("/*") && p != "*/*") return p
+        val lower = fileName.lowercase(java.util.Locale.US)
+        val byExt = when {
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".gif") -> "image/gif"
+            lower.endsWith(".heic") || lower.endsWith(".heif") -> "image/heic"
+            lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
+            lower.endsWith(".3gp") -> "video/3gpp"
+            lower.endsWith(".webm") -> "video/webm"
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".m4a") -> "audio/mp4"
+            lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".ogg") -> "audio/ogg"
+            lower.endsWith(".wav") -> "audio/wav"
+            lower.endsWith(".pdf") -> "application/pdf"
+            else -> ""
+        }
+        if (byExt.isNotEmpty()) return byExt
+        val f = fallbackMime?.trim().orEmpty()
+        return when {
+            f.startsWith("image/") -> "image/jpeg"
+            f.startsWith("video/") -> "video/mp4"
+            f.startsWith("audio/") -> "audio/mp4"
+            f.isNotEmpty() && f != "*/*" -> f
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun compressLargePhotoForRelay(context: Context, sourceFile: File, msgId: String): File? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxDim <= 0) return null
+            var sample = 1
+            while (maxDim / sample > 1600) sample *= 2
+            val bmp = BitmapFactory.decodeFile(sourceFile.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+            val tmp = File(context.cacheDir, "relay_opt_${msgId}_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+            bmp.recycle()
+            if (tmp.exists() && tmp.length() in 1024L until sourceFile.length()) tmp else { try { tmp.delete() } catch (_: Exception) {}; null }
+        } catch (_: Exception) { null }
     }
 
     private fun postToast(context: Context, message: String) {
@@ -954,6 +1103,7 @@ object SmartRouter {
         context.sendBroadcast(
             Intent("com.smartcomm.app.NEW_MESSAGE").setPackage(context.packageName)
         )
+        LinkedDevicesManager.triggerEventDrivenSyncIfLinked(context.applicationContext)
     }
 }
 
@@ -1026,7 +1176,7 @@ data class CachedUpdateBanner(
 )
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.6.9"
+    const val CURRENT_VERSION = "2.7.0"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     private const val PREFS_UPDATE = "smartcomm_update_banner_prefs"

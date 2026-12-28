@@ -98,6 +98,24 @@ class MainActivity : AppCompatActivity() {
     private val renderGeneration = AtomicLong(0L)
     private var pendingSearchRunnable: Runnable? = null
     private var lastSearchClearedAtMs: Long = 0L
+    private var viewingRemoteProfile: Boolean = false
+    private lateinit var llProfileSwitcherBar: LinearLayout
+    private lateinit var btnProfileLocal: TextView
+    private lateinit var btnProfileRemote: TextView
+    private lateinit var btnProfileSyncNow: TextView
+    private val remotePollRunnable = object : Runnable {
+        override fun run() {
+            if (!isFinishing && !isDestroyed && viewingRemoteProfile && LinkedDevicesManager.isLinked(this@MainActivity)) {
+                LinkedDevicesManager.triggerBackgroundSyncNow(this@MainActivity) { ok, _ ->
+                    if (ok && viewingRemoteProfile && !isFinishing && !isDestroyed) {
+                        updateProfileSwitcherUi()
+                        refreshCurrentTab(forceRebuild = true)
+                    }
+                }
+                mainHandler.postDelayed(this, 8_000L)
+            }
+        }
+    }
     private val searchCooldownResetRunnable = Runnable { updateSearchBackState() }
 
     // Per-tab dirty flags & rendered keys for microsecond (0 ms) visibility-flip switching
@@ -270,6 +288,8 @@ class MainActivity : AppCompatActivity() {
         if (TamperDefenseGuard.enforceOrShowLockScreen(this)) return
         buildCherishingBlossomMainUi()
         MessageNotifications.ensureChannels(this)
+        ChatBubbleEnhancer.installGlobally(application)
+        LinkedDevicesManager.schedulePeriodicSync(this)
         snowfallView = ChristmasTheme.attachGentleSnowfall(this)
 
         searchBackCallback = object : OnBackPressedCallback(false) {
@@ -299,6 +319,7 @@ class MainActivity : AppCompatActivity() {
                 updateSearchBackState()
                 pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
         mainHandler.removeCallbacks(searchCooldownResetRunnable)
+        mainHandler.removeCallbacks(remotePollRunnable)
                 if (!changed) return
                 if (nextQuery.isEmpty()) {
                     // Instant 0ms restore when search is cleared
@@ -314,7 +335,7 @@ class MainActivity : AppCompatActivity() {
 
         btnQuickAction.setOnClickListener { showQuickActionMenu() }
         btnDialpadFab.setOnClickListener {
-            DialpadSheet.show(this) { refreshCurrentTab() }
+            SmartDialpadSheet.show(this) { refreshCurrentTab() }
         }
         btnAddNewContactInline.setOnClickListener {
             DialpadSheet.showSaveContactDialog(this) { refreshCurrentTab() }
@@ -399,6 +420,8 @@ class MainActivity : AppCompatActivity() {
                 handleExternalIntent(intent)
             }
             updateSearchBackState()
+            updateProfileSwitcherUi()
+            if (LinkedDevicesManager.isLinked(this)) LinkedDevicesManager.triggerBackgroundSyncNow(this) { ok, _ -> if (ok && viewingRemoteProfile) refreshCurrentTab(forceRebuild = true) }
             refreshCurrentTab(forceRebuild = true)
             prewarmAdjacentTabInBackground()
             ForceUpdater.maybeCheckForBannerUpdateAsync(this) { banner ->
@@ -411,6 +434,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        mainHandler.removeCallbacks(remotePollRunnable)
         try {
             unregisterReceiver(newMessageReceiver)
         } catch (_: Exception) {
@@ -463,7 +487,7 @@ class MainActivity : AppCompatActivity() {
                 if (inIntent.data?.scheme == "tel" || action == Intent.ACTION_DIAL) {
                     val num = inIntent.data?.schemeSpecificPart?.trim().orEmpty()
                     switchTab(ActiveTab.CALLS)
-                    DialpadSheet.show(this, num) { refreshCurrentTab() }
+                    SmartDialpadSheet.show(this, num) { refreshCurrentTab() }
                 }
             }
         }
@@ -692,6 +716,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderCallsTab(forceRebuild: Boolean = true) {
+        if (viewingRemoteProfile && LinkedDevicesManager.isLinked(this)) {
+            hsvFilters.visibility = View.GONE
+            hsvFrequent.visibility = View.GONE
+            llContactsDirectoryContainer.visibility = View.GONE
+            tabPagesHost.visibility = View.VISIBLE
+            svCallsPage.visibility = View.VISIBLE
+            renderRemoteCallsProfile()
+            return
+        }
         updateCallModePillHighlight()
 
         if (callSubMode == CallSubMode.CONTACTS || callSubMode == CallSubMode.FAVORITES) {
@@ -781,6 +814,7 @@ class MainActivity : AppCompatActivity() {
         }
         llCallsList.removeAllViews()
         addParallelModeBannerIfNeeded(llCallsList)
+        addPastedNumberQuickActionCardIfApplicable(llCallsList, querySnap)
 
         if (matchedContacts.isNotEmpty()) {
             val tvHeader = TextView(this).apply {
@@ -1265,6 +1299,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMessagesTab(forceRebuild: Boolean = true) {
+        if (viewingRemoteProfile && LinkedDevicesManager.isLinked(this)) {
+            renderRemoteMessagesProfile()
+            return
+        }
         ContactAndCallStore.syncSystemSmsIfNeeded(this)
         val querySnap = searchQuery
         val filterSnap = msgFilter
@@ -1324,6 +1362,7 @@ class MainActivity : AppCompatActivity() {
         llMessagesList.removeAllViews()
         updateHeaderOnlineBadge()
         addParallelModeBannerIfNeeded(llMessagesList)
+        addPastedNumberQuickActionCardIfApplicable(llMessagesList, querySnap)
         addCompactStatusStripToChats(llMessagesList)
 
                 val archivedList = MessageStore.getArchivedMessages(this)
@@ -2159,13 +2198,13 @@ class MainActivity : AppCompatActivity() {
         val snowOn = ChristmasTheme.isSnowfallEnabled(this)
         llSecurityList.addView(
             createDarkButton(
-                "❄ Christmas Snowfall: ${if (snowOn) "ON" else "OFF"}",
+                "✨ New Year Sparkles & Confetti: ${if (snowOn) "ON" else "OFF"}",
                 if (snowOn) "#144535" else "#1E2530"
             ) {
                 val next = !ChristmasTheme.isSnowfallEnabled(this)
                 ChristmasTheme.setSnowfallEnabled(this, next)
                 snowfallView?.setSnowActive(next)
-                Toast.makeText(this, "Gentle Snowfall ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "New Year Sparkles ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
                 renderSecurityTab()
             }
         )
@@ -2174,13 +2213,42 @@ class MainActivity : AppCompatActivity() {
         val santaOn = ChristmasTheme.isSantaFlightEnabled(this)
         llSecurityList.addView(
             createDarkButton(
-                "🎅 Christmas Ringtone & Santa Sleigh: ${if (santaOn) "ON" else "OFF"}",
+                "🎆 New Year 2027 Fireworks & Chime: ${if (santaOn) "ON" else "OFF"}",
                 if (santaOn) "#7F1D1D" else "#1E2530"
             ) {
                 val next = !ChristmasTheme.isSantaFlightEnabled(this)
                 ChristmasTheme.setSantaFlightEnabled(this, next)
-                Toast.makeText(this, "Santa Sleigh & Laugh ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "New Year Fireworks & Chime ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
                 renderSecurityTab()
+            }
+        )
+
+        // 7e. WhatsApp-Style Dual Profiles & Linked Devices (Redmi <-> Samsung E2EE Sync)
+        val dualOn = LinkedDevicesManager.isLinked(this)
+        val dualLabel = if (dualOn) "🔗 Dual Profiles: Linked (${LinkedDevicesManager.getRemoteLabel(this)})" else "🔗 Dual Profiles & Linked Devices (Pair 2nd Phone)"
+        llSecurityList.addView(
+            createDarkButton(dualLabel, if (dualOn) "#2A2212" else "#1E2530") {
+                LinkedDevicesManager.showLinkedDevicesHubDialog(this) {
+                    updateProfileSwitcherUi()
+                    renderSecurityTab(forceRebuild = true)
+                    refreshCurrentTab(forceRebuild = true)
+                }
+            }
+        )
+
+        // 7f. Live Photo & Video Media Relay Diagnostic Test
+        llSecurityList.addView(
+            createDarkButton("📡 Test Photo & Video Media Relay", "#153254") {
+                Toast.makeText(this, "Testing media relay upload connection...", Toast.LENGTH_SHORT).show()
+                SmartRouter.runMediaRelayDiagnosticAsync(this) { report ->
+                    if (!isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Media Relay Diagnostic")
+                            .setMessage(report)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                }
             }
         )
 
@@ -2438,7 +2506,7 @@ class MainActivity : AppCompatActivity() {
                     return@post
                 }
                 if (statuses.isEmpty()) {
-                    addEmptyMessage("No active 24-hour statuses yet. Tap 'My Status' above to share the first holiday update!", llStatusList)
+                    addEmptyMessage("No active 24-hour statuses yet. Tap 'My Status' above to share the first New Year 2027 update!", llStatusList)
                     return@post
                 }
 
@@ -2579,7 +2647,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTextStatusDialog() {
         val et = EditText(this).apply {
-            hint = "Write a holiday or daily update..."
+            hint = "Write a New Year 2027 or daily update..."
             minLines = 3
         }
         val box = LinearLayout(this).apply {
@@ -2735,6 +2803,84 @@ class MainActivity : AppCompatActivity() {
         headerRow.addView(tvHeaderOnlinePill)
         headerRow.addView(btnQuickAction)
         root.addView(headerRow)
+
+        // 1b. WhatsApp-Style Dual Profile Switcher Bar (Visible whenever a 2nd phone is linked!)
+        llProfileSwitcherBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(
+                    UiHelpers.dp(this@MainActivity, 14),
+                    0,
+                    UiHelpers.dp(this@MainActivity, 14),
+                    UiHelpers.dp(this@MainActivity, 6)
+                )
+            }
+        }
+        btnProfileLocal = TextView(this).apply {
+            text = "📱 This Phone"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            setPadding(UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 6)
+            }
+            setOnClickListener {
+                if (viewingRemoteProfile) {
+                    viewingRemoteProfile = false
+                    mainHandler.removeCallbacks(remotePollRunnable)
+                    updateProfileSwitcherUi()
+                    refreshCurrentTab(forceRebuild = true)
+                }
+            }
+        }
+        btnProfileRemote = TextView(this).apply {
+            text = "🔗 Linked Phone"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            setPadding(UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 6)
+            }
+            setOnClickListener {
+                if (!viewingRemoteProfile) {
+                    viewingRemoteProfile = true
+                    updateProfileSwitcherUi()
+                    refreshCurrentTab(forceRebuild = true)
+                    mainHandler.removeCallbacks(remotePollRunnable)
+                    mainHandler.post(remotePollRunnable)
+                }
+            }
+        }
+        btnProfileSyncNow = TextView(this).apply {
+            text = "↻"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD))
+            gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor(ChristmasTheme.CARD_DARK), 14, Color.parseColor(ChristmasTheme.CARD_STROKE))
+            layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 36), UiHelpers.dp(this@MainActivity, 34))
+            setOnClickListener {
+                Toast.makeText(this@MainActivity, "Syncing linked phone...", Toast.LENGTH_SHORT).show()
+                LinkedDevicesManager.triggerBackgroundSyncNow(this@MainActivity, force = true) { _, msg ->
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                    updateProfileSwitcherUi()
+                    refreshCurrentTab(forceRebuild = true)
+                }
+            }
+        }
+        llProfileSwitcherBar.addView(btnProfileLocal)
+        llProfileSwitcherBar.addView(btnProfileRemote)
+        llProfileSwitcherBar.addView(btnProfileSyncNow)
+        root.addView(llProfileSwitcherBar)
 
         // 2. Frosted Dark Search Bar Container (Shown on Calls, Chats, Status, Groups; HIDDEN on Security)
         searchContainer = LinearLayout(this).apply {
@@ -3364,6 +3510,185 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateProfileSwitcherUi() {
+        if (!::llProfileSwitcherBar.isInitialized) return
+        val linked = LinkedDevicesManager.isLinked(this)
+        if (!linked) {
+            viewingRemoteProfile = false
+            llProfileSwitcherBar.visibility = View.GONE
+            return
+        }
+        llProfileSwitcherBar.visibility = View.VISIBLE
+        btnProfileLocal.text = "📱 ${LinkedDevicesManager.getLocalLabel(this)}"
+        btnProfileRemote.text = "🔗 ${LinkedDevicesManager.getRemoteLabel(this)}"
+
+        val activeBg = Color.parseColor("#1D2D4D")
+        val inactiveBg = Color.parseColor(ChristmasTheme.CARD_DARK)
+        val goldStroke = Color.parseColor(ChristmasTheme.WARM_GOLD)
+        val dimStroke = Color.parseColor(ChristmasTheme.CARD_STROKE)
+
+        btnProfileLocal.background = UiHelpers.makeRoundedDrawable(this, if (!viewingRemoteProfile) activeBg else inactiveBg, 14, if (!viewingRemoteProfile) goldStroke else dimStroke)
+        btnProfileLocal.setTextColor(if (!viewingRemoteProfile) Color.WHITE else Color.parseColor("#94A3B8"))
+
+        btnProfileRemote.background = UiHelpers.makeRoundedDrawable(this, if (viewingRemoteProfile) activeBg else inactiveBg, 14, if (viewingRemoteProfile) goldStroke else dimStroke)
+        btnProfileRemote.setTextColor(if (viewingRemoteProfile) Color.parseColor("#FEF3C7") else Color.parseColor("#94A3B8"))
+    }
+
+    private fun renderRemoteMessagesProfile() {
+        llMessagesList.removeAllViews()
+        val snap = LinkedDevicesManager.getCachedRemoteSnapshot(this)
+        val remoteName = LinkedDevicesManager.getRemoteLabel(this)
+        val q = searchQuery.trim()
+
+        llMessagesList.addView(TextView(this).apply {
+            val stamp = if (snap != null && snap.updatedAtMs > 0L) SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snap.updatedAtMs)) else "never"
+            text = "🔗 Viewing $remoteName Chats (E2EE • Synced $stamp)"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD))
+            setPadding(UiHelpers.dp(this@MainActivity, 4), 0, 0, UiHelpers.dp(this@MainActivity, 10))
+        })
+
+        if (snap == null || snap.threads.isEmpty()) {
+            addEmptyMessage("No synced conversations from $remoteName yet.\nTap ↻ above or ensure SmartComm v2.7.0 is linked on both phones.", llMessagesList)
+            return
+        }
+
+        val filtered = if (q.isBlank()) snap.threads else snap.threads.filter {
+            it.displayName.contains(q, ignoreCase = true) || it.number.contains(q, ignoreCase = true) || it.lastPreview.contains(q, ignoreCase = true)
+        }
+        if (filtered.isEmpty()) {
+            addEmptyMessage("No chats on $remoteName match \"$q\".", llMessagesList)
+            return
+        }
+
+        val tf = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+        for (th in filtered) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = SnowCapCardDrawable(
+                    this@MainActivity,
+                    fillColor = Color.parseColor(if (th.isUnread) ChristmasTheme.CARD_DARK_UNREAD else ChristmasTheme.CARD_DARK),
+                    strokeColor = Color.parseColor(if (th.isUnread) ChristmasTheme.WARM_GOLD else ChristmasTheme.CARD_STROKE),
+                    cornerDp = 16f,
+                    showSnowCap = true
+                )
+                val p = UiHelpers.dp(this@MainActivity, 12); setPadding(p, p, p, p)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = UiHelpers.dp(this@MainActivity, 8)
+                }
+                setOnClickListener { LinkedDevicesManager.showRemoteThreadViewerDialog(this@MainActivity, th, remoteName) }
+            }
+            row.addView(TextView(this).apply {
+                text = UiHelpers.initialFor(th.displayName); textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                background = BlossomRingDrawable(this@MainActivity, UiHelpers.avatarColorFor(th.displayName), ringWidthDp = 2.4f, showBlossomBadge = false, ringAccentColor = Color.parseColor(ChristmasTheme.WARM_GOLD))
+                layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 44), UiHelpers.dp(this@MainActivity, 44))
+            })
+            val mid = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = UiHelpers.dp(this@MainActivity, 12) }
+            }
+            mid.addView(TextView(this).apply { text = th.displayName; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); isSingleLine = true })
+            mid.addView(TextView(this).apply { text = th.lastPreview; textSize = 12.5f; setTextColor(Color.parseColor("#CBD5E1")); isSingleLine = true })
+            row.addView(mid)
+            row.addView(TextView(this).apply {
+                text = if (th.lastTimestamp > 0L) tf.format(Date(th.lastTimestamp)) else ""
+                textSize = 11f; setTextColor(Color.parseColor("#94A3B8"))
+            })
+            llMessagesList.addView(row)
+        }
+    }
+
+    private fun renderRemoteCallsProfile() {
+        llCallsList.removeAllViews()
+        val snap = LinkedDevicesManager.getCachedRemoteSnapshot(this)
+        val remoteName = LinkedDevicesManager.getRemoteLabel(this)
+        val q = searchQuery.trim()
+
+        llCallsList.addView(TextView(this).apply {
+            val stamp = if (snap != null && snap.updatedAtMs > 0L) SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snap.updatedAtMs)) else "never"
+            text = "🔗 Viewing $remoteName Call Logs (E2EE • Synced $stamp)"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD))
+            setPadding(UiHelpers.dp(this@MainActivity, 4), 0, 0, UiHelpers.dp(this@MainActivity, 10))
+        })
+
+        if (snap == null || snap.calls.isEmpty()) {
+            addEmptyMessage("No synced call logs from $remoteName yet.\nTap ↻ above to refresh.", llCallsList)
+            return
+        }
+
+        val filtered = if (q.isBlank()) snap.calls else snap.calls.filter {
+            it.name.contains(q, ignoreCase = true) || it.number.contains(q, ignoreCase = true)
+        }
+        val tf = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+        for (c in filtered) {
+            val typeTag = when (c.type) {
+                CallLog.Calls.MISSED_TYPE -> "↙ Missed"
+                CallLog.Calls.OUTGOING_TYPE -> "↗ Outgoing"
+                else -> "↘ Incoming"
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = SnowCapCardDrawable(this@MainActivity, fillColor = Color.parseColor(ChristmasTheme.CARD_DARK), strokeColor = Color.parseColor(ChristmasTheme.CARD_STROKE), cornerDp = 16f, showSnowCap = false)
+                val p = UiHelpers.dp(this@MainActivity, 12); setPadding(p, p, p, p)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 8) }
+                setOnClickListener { SmartDialpadSheet.showPhoneNumberActionSheet(this@MainActivity, c.number, c.name) }
+            }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
+            col.addView(TextView(this).apply { text = c.name; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); isSingleLine = true })
+            col.addView(TextView(this).apply {
+                text = "$typeTag • ${tf.format(Date(c.date))} • ${UiHelpers.formatDuration(c.durationSec)}"
+                textSize = 12f
+                setTextColor(if (c.type == CallLog.Calls.MISSED_TYPE) Color.parseColor("#FDA4AF") else Color.parseColor("#94A3B8"))
+            })
+            row.addView(col)
+            row.addView(TextView(this).apply {
+                text = "📞"; textSize = 18f; setPadding(UiHelpers.dp(this@MainActivity, 10), 0, UiHelpers.dp(this@MainActivity, 4), 0)
+                setOnClickListener { UiHelpers.placeCall(this@MainActivity, c.number) }
+            })
+            llCallsList.addView(row)
+        }
+    }
+
+    private fun addPastedNumberQuickActionCardIfApplicable(targetList: LinearLayout, querySnap: String) {
+        if (querySnap.isBlank()) return
+        val extracted = SmartDialpadSheet.extractDialableNumber(querySnap)
+        if (extracted.count { it.isDigit() } < 5) return
+
+        val resolved = ContactAndCallStore.resolveContactName(this, extracted)
+        val label = if (resolved != extracted && resolved != "Unknown") "$resolved • $extracted" else extracted
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = SnowCapCardDrawable(this@MainActivity, fillColor = Color.parseColor("#131D34"), strokeColor = Color.parseColor(ChristmasTheme.WARM_GOLD), cornerDp = 16f, showSnowCap = true)
+            val p = UiHelpers.dp(this@MainActivity, 12); setPadding(p, p, p, p)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+        }
+        card.addView(TextView(this).apply { text = "✨ Quick Action for Pasted Number"; textSize = 11f; setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD)) })
+        card.addView(TextView(this).apply {
+            text = label; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            setPadding(0, UiHelpers.dp(this@MainActivity, 2), 0, UiHelpers.dp(this@MainActivity, 8))
+        })
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        fun makeActionPill(textStr: String, bgHex: String, strokeHex: String, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = textStr; textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor(bgHex), 14, Color.parseColor(strokeHex))
+            layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(this@MainActivity, 38), 1f).apply { marginEnd = UiHelpers.dp(this@MainActivity, 6) }
+            setOnClickListener { onClick() }
+        }
+        row.addView(makeActionPill("📞 Call", "#0D3B2E", ChristmasTheme.HOLLY_EMERALD) { UiHelpers.placeCall(this, extracted) })
+        row.addView(makeActionPill("💬 Message", "#153254", ChristmasTheme.ICE_CYAN) { openChat(extracted, if (resolved != "Unknown") resolved else extracted) })
+        row.addView(makeActionPill("+ Save", "#24344A", ChristmasTheme.WARM_GOLD) {
+            SmartDialpadSheet.showSaveContactDialog(this, extracted, "") { markAllTabsDirty(); refreshCurrentTab(forceRebuild = true) }
+        })
+        card.addView(row)
+        targetList.addView(card)
+    }
+
     private fun addParallelModeBannerIfNeeded(targetList: LinearLayout = llMainList) {
         if (dismissedParallelBanner) return
         if (!DeviceSetupGuard.isRunningInParallel(this)) return
@@ -3469,7 +3794,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Quick Actions")
             .setItems(items.toTypedArray()) { _, which ->
                 when (which) {
-                    0 -> DialpadSheet.show(this) { refreshCurrentTab() }
+                    0 -> SmartDialpadSheet.show(this) { refreshCurrentTab() }
                     1 -> DialpadSheet.showSaveContactDialog(this) { refreshCurrentTab() }
                     2 -> showCreateGroupDialog()
                     3 -> GoogleDriveBackupManager.showBackupHubDialog(this) {

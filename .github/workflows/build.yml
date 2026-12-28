@@ -34,33 +34,32 @@ jobs:
           echo "/tmp/gradle-dist/gradle-8.9/bin" >> "$GITHUB_PATH"
           rm -f /tmp/gradle-8.9-bin.zip
 
-      - name: Bundle Real CC0 Human Santa Laugh & Christmas Ringtone Audio
+      - name: Bundle Real CC0 New Year 2027 Fireworks & Champagne Toast Audio
         run: |
           mkdir -p app/src/main/res/raw
-          if [ ! -s app/src/main/res/raw/santa_laugh.mp3 ]; then
+          if [ ! -s app/src/main/res/raw/newyear_fireworks.mp3 ]; then
             for URL in \
-              "https://bigsoundbank.com/UPLOAD/mp3/2077.mp3" \
-              "https://bigsoundbank.com/UPLOAD/mp3/2075.mp3" \
-              "https://bigsoundbank.com/UPLOAD/mp3/1961.mp3"; do
-              echo "Downloading verified CC0 Santa laugh audio: $URL"
-              if curl -fsSL -A "Mozilla/5.0" --connect-timeout 15 --max-time 30 "$URL" -o app/src/main/res/raw/santa_laugh.mp3 && [ "$(wc -c < app/src/main/res/raw/santa_laugh.mp3)" -gt 10000 ]; then
-                echo "Bundled real Santa laugh audio ($(wc -c < app/src/main/res/raw/santa_laugh.mp3) bytes)"
+              "https://bigsoundbank.com/UPLOAD/mp3/0919.mp3" \
+              "https://bigsoundbank.com/UPLOAD/mp3/2672.mp3" \
+              "https://bigsoundbank.com/UPLOAD/mp3/1050.mp3"; do
+              echo "Downloading verified CC0 New Year fireworks audio: $URL"
+              if curl -fsSL -A "Mozilla/5.0" --connect-timeout 15 --max-time 45 "$URL" -o app/src/main/res/raw/newyear_fireworks.mp3 && [ "$(wc -c < app/src/main/res/raw/newyear_fireworks.mp3)" -gt 15000 ]; then
+                echo "Bundled New Year fireworks audio ($(wc -c < app/src/main/res/raw/newyear_fireworks.mp3) bytes)"
                 break
               fi
-              rm -f app/src/main/res/raw/santa_laugh.mp3
+              rm -f app/src/main/res/raw/newyear_fireworks.mp3
             done
           fi
-          if [ ! -s app/src/main/res/raw/christmas_ringtone.mp3 ]; then
+          if [ ! -s app/src/main/res/raw/newyear_toast.mp3 ]; then
             for URL in \
-              "https://bigsoundbank.com/UPLOAD/mp3/0465.mp3" \
-              "https://bigsoundbank.com/UPLOAD/mp3/0585.mp3" \
-              "https://bigsoundbank.com/UPLOAD/mp3/1124.mp3"; do
-              echo "Downloading verified CC0 Christmas ringtone audio: $URL"
-              if curl -fsSL -A "Mozilla/5.0" --connect-timeout 15 --max-time 40 "$URL" -o app/src/main/res/raw/christmas_ringtone.mp3 && [ "$(wc -c < app/src/main/res/raw/christmas_ringtone.mp3)" -gt 20000 ]; then
-                echo "Bundled real Christmas ringtone audio ($(wc -c < app/src/main/res/raw/christmas_ringtone.mp3) bytes)"
+              "https://bigsoundbank.com/UPLOAD/mp3/0648.mp3" \
+              "https://bigsoundbank.com/UPLOAD/mp3/1335.mp3"; do
+              echo "Downloading verified CC0 New Year champagne toast audio: $URL"
+              if curl -fsSL -A "Mozilla/5.0" --connect-timeout 15 --max-time 30 "$URL" -o app/src/main/res/raw/newyear_toast.mp3 && [ "$(wc -c < app/src/main/res/raw/newyear_toast.mp3)" -gt 8000 ]; then
+                echo "Bundled New Year champagne toast audio ($(wc -c < app/src/main/res/raw/newyear_toast.mp3) bytes)"
                 break
               fi
-              rm -f app/src/main/res/raw/christmas_ringtone.mp3
+              rm -f app/src/main/res/raw/newyear_toast.mp3
             done
           fi
 

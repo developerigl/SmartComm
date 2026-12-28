@@ -43,10 +43,10 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
-        android:icon="@mipmap/ic_smartcomm_vibrant_xmas"
+        android:icon="@mipmap/ic_smartcomm_newyear_2027"
         android:label="SmartComm"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@mipmap/ic_smartcomm_vibrant_xmas"
+        android:roundIcon="@mipmap/ic_smartcomm_newyear_2027"
         android:supportsRtl="true"
         android:theme="@style/Theme.SmartCommDark">
 

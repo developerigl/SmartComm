@@ -27,23 +27,23 @@ object ChristmasTheme {
     private const val PREFS = "smartcomm_christmas_theme"
 
     // Exact Sampled Vibrant Midnight Christmas Palette
-    const val BG_NIGHT = "#141F31"
-    const val BG_NIGHT_MID = "#161F30"
-    const val BG_NIGHT_DEEP = "#0D1522"
-    const val CARD_DARK = "#182132"
-    const val CARD_DARK_UNREAD = "#1D2C42"
-    const val CARD_STROKE = "#2E435C"
-    const val SEARCH_BG = "#233144"
-    const val NAV_DARK = "#182333"
-    const val FROST_WHITE = "#E6F4FF"
+    const val BG_NIGHT = "#0B1021"
+    const val BG_NIGHT_MID = "#11182D"
+    const val BG_NIGHT_DEEP = "#070B16"
+    const val CARD_DARK = "#131B2E"
+    const val CARD_DARK_UNREAD = "#1A2540"
+    const val CARD_STROKE = "#334466"
+    const val SEARCH_BG = "#1A243B"
+    const val NAV_DARK = "#101729"
+    const val FROST_WHITE = "#FEF7E5"
     const val HOLLY_EMERALD = "#10B981"
     const val HOLLY_DARK = "#059669"
     const val PINE_DEEP = "#0D3B2E"
-    const val XMAS_CRIMSON = "#B91C1C"
-    const val XMAS_RED = "#DC2626"
+    const val XMAS_CRIMSON = "#BE123C"
+    const val XMAS_RED = "#E11D48"
     const val ICE_CYAN = "#38BDF8"
-    const val WARM_GOLD = "#FBBF24"
-    const val GOLD_SOFT = "#FCD34D"
+    const val WARM_GOLD = "#F5C451"
+    const val GOLD_SOFT = "#FDE68A"
     const val TEXT_MUTED = "#94A3B8"
 
     // Legacy constant aliases mapped to classic gender-neutral Christmas Gold & Evergreen/Crimson
@@ -74,7 +74,7 @@ object ChristmasTheme {
         val cal = java.util.Calendar.getInstance()
         val month = cal.get(java.util.Calendar.MONTH) // 0-indexed: Dec = 11, Jan = 0
         val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
-        return month == java.util.Calendar.DECEMBER || (month == java.util.Calendar.JANUARY && day <= 5)
+        return month == java.util.Calendar.DECEMBER || (month == java.util.Calendar.JANUARY && day <= 15)
     }
 
     fun shouldPlayFestiveCallAudio(context: Context): Boolean =
@@ -82,6 +82,7 @@ object ChristmasTheme {
 
     fun attachGentleSnowfall(activity: Activity): ChristmasSnowfallView? {
         return try {
+            ChatBubbleEnhancer.attachIfChatActivity(activity)
             val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: return null
             val existing = contentRoot.findViewWithTag<ChristmasSnowfallView>("smartcomm_snowfall_overlay")
             if (existing != null) {
@@ -141,54 +142,43 @@ object ChristmasTheme {
         cx: Float,
         cy: Float,
         radius: Float,
-        withHolly: Boolean = false
+        withHolly: Boolean = true
     ) {
-        if (!withHolly) {
-            drawChristmasStar(canvas, cx, cy, radius * 1.05f)
-            return
-        }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        // Evergreen holly leaves
-        paint.color = Color.parseColor(HOLLY_EMERALD)
-        val leaf1 = Path().apply {
-            moveTo(cx, cy)
-            quadTo(cx + radius * 1.45f, cy - radius * 1.25f, cx + radius * 2.25f, cy - radius * 0.42f)
-            quadTo(cx + radius * 1.15f, cy + radius * 0.35f, cx, cy)
-        }
-        canvas.drawPath(leaf1, paint)
-
-        paint.color = Color.parseColor(HOLLY_DARK)
-        val leaf2 = Path().apply {
-            moveTo(cx, cy)
-            quadTo(cx - radius * 1.45f, cy + radius * 0.38f, cx - radius * 1.95f, cy + radius * 1.25f)
-            quadTo(cx - radius * 0.62f, cy + radius * 1.28f, cx, cy)
-        }
-        canvas.drawPath(leaf2, paint)
-
-        paint.color = Color.parseColor("#34D399")
-        val leaf3 = Path().apply {
-            moveTo(cx, cy)
-            quadTo(cx + radius * 0.92f, cy + radius * 1.18f, cx + radius * 1.80f, cy + radius * 1.42f)
-            quadTo(cx + radius * 0.58f, cy + radius * 1.72f, cx, cy)
-        }
-        canvas.drawPath(leaf3, paint)
-
-        // 3 glossy classic Christmas crimson holly berries + snow glint
-        val br = radius * 0.36f
-        val berries = arrayOf(
-            Pair(cx - radius * 0.30f, cy + radius * 0.16f),
-            Pair(cx + radius * 0.30f, cy + radius * 0.18f),
-            Pair(cx, cy - radius * 0.24f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = RadialGradient(
+            cx, cy, radius * 2.1f,
+            intArrayOf(Color.argb(115, 245, 196, 81), Color.argb(35, 56, 189, 248), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
         )
-        for ((bx, by) in berries) {
-            paint.color = Color.parseColor("#DC2626")
-            canvas.drawCircle(bx, by, br, paint)
-            paint.color = Color.argb(215, 255, 240, 240)
-            canvas.drawCircle(bx - br * 0.28f, by - br * 0.28f, br * 0.26f, paint)
+        canvas.drawCircle(cx, cy, radius * 2.1f, p)
+        p.shader = null
+
+        val star = Path()
+        val outer = radius * 1.15f
+        val inner = radius * 0.28f
+        for (i in 0 until 8) {
+            val r = if (i % 2 == 0) outer else inner
+            val a = Math.toRadians((i * 45.0) - 90.0)
+            val px = cx + (cos(a) * r).toFloat()
+            val py = cy + (sin(a) * r).toFloat()
+            if (i == 0) star.moveTo(px, py) else star.lineTo(px, py)
+        }
+        star.close()
+        p.color = Color.parseColor("#F5C451")
+        canvas.drawPath(star, p)
+
+        p.color = Color.parseColor("#FFFBEB")
+        canvas.drawCircle(cx, cy, radius * 0.24f, p)
+
+        if (withHolly) {
+            p.color = Color.parseColor("#38BDF8")
+            canvas.drawCircle(cx + radius * 1.08f, cy - radius * 0.55f, radius * 0.20f, p)
+            p.color = Color.parseColor("#FDE68A")
+            canvas.drawCircle(cx - radius * 0.95f, cy + radius * 0.60f, radius * 0.16f, p)
         }
     }
 
-    // Compatibility wrapper redirecting all calls to authentic gender-neutral Christmas holly/stars
     fun drawBlossomFlower(
         canvas: Canvas,
         cx: Float,
@@ -198,7 +188,7 @@ object ChristmasTheme {
     ) = drawChristmasOrnament(canvas, cx, cy, radius, withHolly)
 }
 
-/** Deep Winter Pine Midnight backdrop with crisp ice-aurora & warm candlelight-gold bokeh */
+/** Deep New Year 2027 Midnight Obsidian backdrop with Champagne-Gold, Cyan & Royal-Violet Celebration Bokeh */
 class WinterNightBackgroundDrawable : Drawable() {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bokehPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -212,57 +202,46 @@ class WinterNightBackgroundDrawable : Drawable() {
         bgPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
             intArrayOf(
-                Color.parseColor("#141F31"),
-                Color.parseColor("#161F30"),
-                Color.parseColor("#0D1522")
+                Color.parseColor("#0B1021"),
+                Color.parseColor("#11182D"),
+                Color.parseColor("#070B16")
             ),
-            floatArrayOf(0f, 0.44f, 1f),
+            floatArrayOf(0f, 0.46f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(b, bgPaint)
 
-        // Crisp frost-cyan winter sky shimmer near top-left
         bokehPaint.shader = RadialGradient(
-            w * 0.22f, h * 0.06f, w * 0.62f,
-            intArrayOf(Color.argb(34, 56, 189, 248), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP
+            w * 0.84f, h * 0.08f, w * 0.58f,
+            intArrayOf(Color.argb(42, 245, 196, 81), Color.TRANSPARENT),
+            null, Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(w * 0.22f, h * 0.06f, w * 0.62f, bokehPaint)
-
-        // Subtle warm Christmas gold & evergreen pine glow near top-right
-        bokehPaint.shader = RadialGradient(
-            w * 0.84f, h * 0.13f, w * 0.48f,
-            intArrayOf(Color.argb(26, 245, 158, 11), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(w * 0.84f, h * 0.13f, w * 0.48f, bokehPaint)
+        canvas.drawCircle(w * 0.84f, h * 0.08f, w * 0.58f, bokehPaint)
 
         bokehPaint.shader = RadialGradient(
-            w * 0.50f, h * 0.88f, w * 0.55f,
-            intArrayOf(Color.argb(20, 16, 185, 129), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP
+            w * 0.18f, h * 0.07f, w * 0.56f,
+            intArrayOf(Color.argb(36, 56, 189, 248), Color.TRANSPARENT),
+            null, Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(w * 0.50f, h * 0.88f, w * 0.55f, bokehPaint)
+        canvas.drawCircle(w * 0.18f, h * 0.07f, w * 0.56f, bokehPaint)
 
-        // Subtle out-of-focus holiday fairy-light bokeh orbs along the upper winter night sky
-        val fairyLights = arrayOf(
-            Triple(w * 0.14f, h * 0.045f, Color.argb(46, 251, 191, 36)),
-            Triple(w * 0.34f, h * 0.032f, Color.argb(38, 16, 185, 129)),
-            Triple(w * 0.62f, h * 0.040f, Color.argb(42, 56, 189, 248)),
-            Triple(w * 0.82f, h * 0.055f, Color.argb(40, 220, 38, 38)),
-            Triple(w * 0.91f, h * 0.028f, Color.argb(44, 251, 191, 36))
+        bokehPaint.shader = RadialGradient(
+            w * 0.50f, h * 0.88f, w * 0.60f,
+            intArrayOf(Color.argb(28, 124, 58, 237), Color.TRANSPARENT),
+            null, Shader.TileMode.CLAMP
         )
-        for ((bx, by, col) in fairyLights) {
+        canvas.drawCircle(w * 0.50f, h * 0.88f, w * 0.60f, bokehPaint)
+
+        val celebrationOrbs = arrayOf(
+            Triple(w * 0.14f, h * 0.042f, Color.argb(54, 245, 196, 81)),
+            Triple(w * 0.35f, h * 0.030f, Color.argb(42, 56, 189, 248)),
+            Triple(w * 0.58f, h * 0.048f, Color.argb(46, 253, 230, 138)),
+            Triple(w * 0.78f, h * 0.036f, Color.argb(42, 168, 85, 247)),
+            Triple(w * 0.90f, h * 0.055f, Color.argb(52, 245, 196, 81))
+        )
+        for ((bx, by, col) in celebrationOrbs) {
             val br = w * 0.085f
-            bokehPaint.shader = RadialGradient(
-                bx, by, br,
-                intArrayOf(col, Color.TRANSPARENT),
-                null,
-                Shader.TileMode.CLAMP
-            )
+            bokehPaint.shader = RadialGradient(bx, by, br, intArrayOf(col, Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
             canvas.drawCircle(bx, by, br, bokehPaint)
         }
         bokehPaint.shader = null
@@ -307,24 +286,24 @@ class SnowCapCardDrawable(
         canvas.drawRoundRect(rect, r, r, strokePaint)
 
         if (showSnowCap && w > 80f * d) {
-            val capPath = Path()
-            if (snowCapRightBias) {
-                val startX = w * 0.56f
-                val endX = w - r * 0.7f
-                capPath.moveTo(startX, inset + 0.5f * d)
-                capPath.quadTo((startX + endX) * 0.5f, inset - 1.5f * d, endX, inset + 0.8f * d)
-                capPath.quadTo(endX - 10f * d, inset + 5.2f * d, (startX + endX) * 0.52f, inset + 3.8f * d)
-                capPath.quadTo(startX + 12f * d, inset + 5.0f * d, startX, inset + 0.5f * d)
-            } else {
-                val startX = r * 0.7f
-                val endX = w * 0.42f
-                capPath.moveTo(startX, inset + 0.8f * d)
-                capPath.quadTo((startX + endX) * 0.5f, inset - 1.2f * d, endX, inset + 0.5f * d)
-                capPath.quadTo(endX - 12f * d, inset + 4.8f * d, (startX + endX) * 0.48f, inset + 3.6f * d)
-                capPath.quadTo(startX + 10f * d, inset + 5.0f * d, startX, inset + 0.8f * d)
-            }
-            snowPaint.color = Color.argb(215, 234, 246, 255)
-            canvas.drawPath(capPath, snowPaint)
+            val sx = if (snowCapRightBias) w * 0.50f else r * 0.65f
+            val ex = if (snowCapRightBias) w - r * 0.65f else w * 0.50f
+            snowPaint.shader = LinearGradient(
+                sx, inset, ex, inset,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(210, 245, 196, 81),
+                    Color.argb(245, 254, 243, 199),
+                    Color.argb(170, 56, 189, 248),
+                    Color.TRANSPARENT
+                ),
+                null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(sx, inset, ex, inset + 2.4f * d, 2f * d, 2f * d, snowPaint)
+            snowPaint.shader = null
+            val glintX = if (snowCapRightBias) ex - 10f * d else sx + 10f * d
+            snowPaint.color = Color.argb(235, 254, 243, 199)
+            canvas.drawCircle(glintX, inset + 1.2f * d, 2.0f * d, snowPaint)
         }
     }
 
@@ -425,43 +404,36 @@ class BlossomRingDrawable(
 class SnowDriftBottomBarDrawable(context: Context) : Drawable() {
     private val d = context.resources.displayMetrics.density
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val snowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val snowShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     override fun draw(canvas: Canvas) {
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
         if (w <= 0f || h <= 0f) return
 
-        bgPaint.shader = LinearGradient(
-            0f, 0f, 0f, h,
-            Color.parseColor("#182333"),
-            Color.parseColor("#0F1826"),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(0f, 5f * d, w, h, bgPaint)
+        bgPaint.shader = LinearGradient(0f, 0f, 0f, h, Color.parseColor("#11192E"), Color.parseColor("#080D1A"), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 3f * d, w, h, bgPaint)
 
-        // Delicate wavy snowdrift along top border of bottom nav
-        val snowPath = Path().apply {
-            moveTo(0f, 9f * d)
-            cubicTo(w * 0.14f, 1f * d, w * 0.26f, 10f * d, w * 0.42f, 5f * d)
-            cubicTo(w * 0.58f, 0.5f * d, w * 0.72f, 9.5f * d, w * 0.88f, 3.5f * d)
-            quadTo(w * 0.95f, 1.5f * d, w, 6.5f * d)
-            lineTo(w, 11.5f * d)
-            cubicTo(w * 0.80f, 14f * d, w * 0.60f, 8.5f * d, w * 0.40f, 12f * d)
-            cubicTo(w * 0.20f, 15f * d, w * 0.10f, 10f * d, 0f, 13f * d)
-            close()
+        glowPaint.shader = LinearGradient(
+            0f, 0f, w, 0f,
+            intArrayOf(Color.argb(40, 56, 189, 248), Color.argb(120, 245, 196, 81), Color.argb(130, 56, 189, 248), Color.argb(120, 245, 196, 81), Color.argb(40, 124, 58, 237)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 1.5f * d, w, 5.5f * d, glowPaint)
+
+        ribbonPaint.shader = LinearGradient(
+            0f, 0f, w, 0f,
+            intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#F5C451"), Color.parseColor("#FEF3C7"), Color.parseColor("#F5C451"), Color.parseColor("#38BDF8")),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 2.5f * d, w, 4.3f * d, ribbonPaint)
+
+        ribbonPaint.shader = null
+        ribbonPaint.color = Color.argb(235, 254, 243, 199)
+        for (frac in floatArrayOf(0.12f, 0.34f, 0.50f, 0.68f, 0.88f)) {
+            canvas.drawCircle(w * frac, 3.4f * d, 1.7f * d, ribbonPaint)
         }
-        snowShadowPaint.color = Color.argb(55, 56, 189, 248)
-        canvas.drawPath(snowPath, snowShadowPaint)
-
-        snowPaint.shader = LinearGradient(
-            0f, 0f, 0f, 13f * d,
-            Color.argb(235, 248, 252, 255),
-            Color.argb(160, 186, 230, 253),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(snowPath, snowPaint)
     }
 
     override fun setAlpha(alpha: Int) {}
@@ -659,9 +631,9 @@ class ActiveTabBlossomUnderlineView(context: Context) : View(context) {
             pad, cy, width - pad, cy,
             intArrayOf(
                 Color.TRANSPARENT,
-                Color.parseColor("#10B981"),
-                Color.parseColor("#FBBF24"),
-                Color.parseColor("#DC2626"),
+                Color.parseColor("#38BDF8"),
+                Color.parseColor("#F5C451"),
+                Color.parseColor("#A855F7"),
                 Color.TRANSPARENT
             ),
             null,
@@ -674,17 +646,17 @@ class ActiveTabBlossomUnderlineView(context: Context) : View(context) {
     }
 }
 
-/** Top snow-lined frosted banner for InCallActivity ("SmartComm • Incoming Call") with Evergreen Holly & Berries */
+/** Top New Year 2027 Champagne-Gold ribbon banner for InCallActivity */
 class CallScreenHeaderBannerView(context: Context) : View(context) {
     private val d = resources.displayMetrics.density
-    private val snowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E6F4FF")
+        color = Color.parseColor("#FEF7E5")
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
         textSize = 14f * d
     }
-    var bannerText: String = "SmartComm • Incoming Call ❄"
+    var bannerText: String = "SmartComm • Happy New Year 2027 ✨"
         set(value) {
             field = value
             invalidate()
@@ -699,56 +671,46 @@ class CallScreenHeaderBannerView(context: Context) : View(context) {
         super.onDraw(canvas)
         val w = width.toFloat()
         if (w <= 0f) return
-
         canvas.drawText(bannerText, w / 2f, 20f * d, textPaint)
 
-        val snowY = 30f * d
-        val snowPath = Path().apply {
-            moveTo(10f * d, snowY)
-            cubicTo(w * 0.22f, snowY - 4f * d, w * 0.36f, snowY + 5f * d, w * 0.54f, snowY - 1f * d)
-            cubicTo(w * 0.72f, snowY - 5f * d, w * 0.84f, snowY + 4f * d, w - 10f * d, snowY)
-            lineTo(w - 10f * d, snowY + 3.5f * d)
-            cubicTo(w * 0.78f, snowY + 7f * d, w * 0.50f, snowY + 1.5f * d, w * 0.26f, snowY + 6.5f * d)
-            lineTo(10f * d, snowY + 3.5f * d)
-            close()
-        }
-        snowPaint.color = Color.argb(220, 236, 248, 255)
-        canvas.drawPath(snowPath, snowPaint)
-
-        // Evergreen Holly & Red Christmas Berries sprig on top-left
-        ChristmasTheme.drawChristmasOrnament(canvas, 28f * d, snowY + 2f * d, 8.5f * d, withHolly = true)
+        val lineY = 31f * d
+        ribbonPaint.shader = LinearGradient(
+            14f * d, lineY, w - 14f * d, lineY,
+            intArrayOf(
+                Color.TRANSPARENT, Color.parseColor("#38BDF8"), Color.parseColor("#F5C451"),
+                Color.parseColor("#FEF3C7"), Color.parseColor("#F5C451"), Color.parseColor("#A855F7"), Color.TRANSPARENT
+            ),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(14f * d, lineY, w - 14f * d, lineY + 2.8f * d, 2f * d, 2f * d, ribbonPaint)
+        ribbonPaint.shader = null
+        ChristmasTheme.drawChristmasOrnament(canvas, 28f * d, lineY + 1.4f * d, 7.5f * d, withHolly = true)
+        ChristmasTheme.drawChristmasOrnament(canvas, w - 28f * d, lineY + 1.4f * d, 6.5f * d, withHolly = false)
     }
 }
 
-/** Gentle continuous non-blocking snowfall overlay (Frost White + Ice Crystals + Subtle Warm Gold Starlight) */
+/** Continuous non-blocking New Year 2027 Golden Sparkles, Twinkling Stars & Celebration Confetti overlay */
 class ChristmasSnowfallView(context: Context) : View(context) {
 
     private data class Flake(
-        var x: Float,
-        var y: Float,
-        val radius: Float,
-        val speedY: Float,
-        val driftAmp: Float,
-        val driftFreq: Float,
-        var phase: Float,
-        val alpha: Int,
-        val isGoldGlint: Boolean,
-        val isStarCrystal: Boolean
+        var x: Float, var y: Float, val radius: Float, val speedY: Float,
+        val driftAmp: Float, val driftFreq: Float, var phase: Float,
+        val alpha: Int, val kind: Int, val color: Int
     )
 
     private val density = resources.displayMetrics.density
     private fun dpF(v: Float): Float = v * density
-
     private val flakes = mutableListOf<Flake>()
     private val rng = Random(System.currentTimeMillis())
     private val flakePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val crystalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeWidth = dpF(1.0f)
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val frostTopPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val topGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var snowActive = true
     private var running = false
+
+    private val palette = intArrayOf(
+        Color.rgb(245, 196, 81), Color.rgb(254, 243, 199),
+        Color.rgb(56, 189, 248), Color.rgb(192, 132, 252), Color.rgb(251, 191, 36)
+    )
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -777,95 +739,72 @@ class ChristmasSnowfallView(context: Context) : View(context) {
         removeCallbacks(tickRunnable)
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        if (snowActive) startSnow()
-    }
-
-    override fun onDetachedFromWindow() {
-        stopSnow()
-        super.onDetachedFromWindow()
-    }
-
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (snowActive) startSnow() }
+    override fun onDetachedFromWindow() { stopSnow(); super.onDetachedFromWindow() }
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         if (visibility == VISIBLE && snowActive && isAttachedToWindow) startSnow() else stopSnow()
     }
-
     override fun onTouchEvent(event: MotionEvent?): Boolean = false
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
-        frostTopPaint.shader = LinearGradient(
-            0f, 0f, 0f, dpF(28f),
-            Color.argb(30, 224, 242, 254),
-            Color.TRANSPARENT,
-            Shader.TileMode.CLAMP
-        )
-        if (flakes.isEmpty()) {
-            repeat(48) { flakes.add(spawnFlake(w, h, randomY = true)) }
-        }
+        topGlowPaint.shader = LinearGradient(0f, 0f, 0f, dpF(26f), Color.argb(32, 245, 196, 81), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        if (flakes.isEmpty()) repeat(46) { flakes.add(spawnFlake(w, h, randomY = true)) }
     }
 
     private fun spawnFlake(w: Int, h: Int, randomY: Boolean): Flake {
-        val isStar = rng.nextInt(4) == 0
-        val r = dpF(if (isStar) (3.2f + rng.nextFloat() * 2.0f) else (1.2f + rng.nextFloat() * 2.1f))
+        val roll = rng.nextInt(10)
+        val kind = when { roll < 3 -> 1; roll < 6 -> 2; else -> 0 }
+        val r = dpF(when (kind) { 1 -> 3.0f + rng.nextFloat() * 2.2f; 2 -> 2.4f + rng.nextFloat() * 1.8f; else -> 1.1f + rng.nextFloat() * 1.8f })
         return Flake(
-            x = rng.nextFloat() * w,
-            y = if (randomY) rng.nextFloat() * h else -r * 2f,
-            radius = r,
-            speedY = dpF(0.42f + rng.nextFloat() * 0.80f),
-            driftAmp = dpF(0.18f + rng.nextFloat() * 0.42f),
-            driftFreq = 0.014f + rng.nextFloat() * 0.022f,
-            phase = rng.nextFloat() * 6.28f,
-            alpha = 52 + rng.nextInt(88),
-            isGoldGlint = !isStar && rng.nextInt(6) == 0,
-            isStarCrystal = isStar
+            x = rng.nextFloat() * w, y = if (randomY) rng.nextFloat() * h else -r * 2.5f,
+            radius = r, speedY = dpF(0.45f + rng.nextFloat() * 0.85f),
+            driftAmp = dpF(0.22f + rng.nextFloat() * 0.45f), driftFreq = 0.018f + rng.nextFloat() * 0.028f,
+            phase = rng.nextFloat() * 6.28f, alpha = 65 + rng.nextInt(105),
+            kind = kind, color = palette[rng.nextInt(palette.size)]
         )
     }
 
     private fun stepFlakes() {
-        val w = width
-        val h = height
+        val w = width; val h = height
         if (w <= 0 || h <= 0) return
         for (i in flakes.indices) {
             val f = flakes[i]
-            f.phase += f.driftFreq
-            f.y += f.speedY
+            f.phase += f.driftFreq; f.y += f.speedY
             f.x += sin(f.phase.toDouble()).toFloat() * f.driftAmp
-            if (f.y > h + f.radius * 2f) {
-                flakes[i] = spawnFlake(w, h, randomY = false)
-            } else if (f.x < -10f) {
-                f.x = w + 8f
-            } else if (f.x > w + 10f) {
-                f.x = -8f
-            }
+            if (f.y > h + f.radius * 3f) flakes[i] = spawnFlake(w, h, randomY = false)
+            else if (f.x < -12f) f.x = w + 8f
+            else if (f.x > w + 12f) f.x = -8f
         }
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (!snowActive || width <= 0 || height <= 0) return
-
-        canvas.drawRect(0f, 0f, width.toFloat(), dpF(28f), frostTopPaint)
-
+        canvas.drawRect(0f, 0f, width.toFloat(), dpF(26f), topGlowPaint)
         for (f in flakes) {
-            if (f.isStarCrystal) {
-                crystalPaint.color = Color.argb((f.alpha + 40).coerceAtMost(175), 224, 245, 255)
-                val r = f.radius
-                canvas.drawLine(f.x - r, f.y, f.x + r, f.y, crystalPaint)
-                canvas.drawLine(f.x, f.y - r, f.x, f.y + r, crystalPaint)
-                val dr = r * 0.7f
-                canvas.drawLine(f.x - dr, f.y - dr, f.x + dr, f.y + dr, crystalPaint)
-                canvas.drawLine(f.x - dr, f.y + dr, f.x + dr, f.y - dr, crystalPaint)
-            } else {
-                flakePaint.color = if (f.isGoldGlint) {
-                    Color.argb(f.alpha, 254, 240, 138) // Subtle Warm Christmas Starlight Gold
-                } else {
-                    Color.argb(f.alpha, 235, 248, 255) // Crisp Frost White Snow
+            val twinkle = 0.65f + 0.35f * sin((f.phase * 2.4f).toDouble()).toFloat()
+            val a = (f.alpha * twinkle).toInt().coerceIn(30, 210)
+            flakePaint.color = Color.argb(a, Color.red(f.color), Color.green(f.color), Color.blue(f.color))
+            when (f.kind) {
+                1 -> {
+                    val r = f.radius; val inner = r * 0.28f
+                    val star = Path().apply {
+                        moveTo(f.x, f.y - r); lineTo(f.x + inner, f.y - inner); lineTo(f.x + r, f.y)
+                        lineTo(f.x + inner, f.y + inner); lineTo(f.x, f.y + r); lineTo(f.x - inner, f.y + inner)
+                        lineTo(f.x - r, f.y); lineTo(f.x - inner, f.y - inner); close()
+                    }
+                    canvas.drawPath(star, flakePaint)
                 }
-                canvas.drawCircle(f.x, f.y, f.radius, flakePaint)
+                2 -> {
+                    canvas.save(); canvas.translate(f.x, f.y); canvas.rotate((f.phase * 57.3f) % 360f)
+                    val rw = f.radius * 1.35f; val rh = f.radius * 0.52f
+                    canvas.drawRoundRect(-rw / 2f, -rh / 2f, rw / 2f, rh / 2f, dpF(1f), dpF(1f), flakePaint)
+                    canvas.restore()
+                }
+                else -> canvas.drawCircle(f.x, f.y, f.radius, flakePaint)
             }
         }
     }
