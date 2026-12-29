@@ -807,7 +807,7 @@ object SmartRouter {
             }
 
             if (remoteUrl.isNullOrBlank()) {
-                val detail = MediaRelayHelper.lastUploadError.ifBlank { "relay upload failed (open Security -> Test Media Relay)" }
+                val detail = MediaRelayHelper.lastUploadError.ifBlank { "relay upload failed" }
                 MessageStore.setLastSendError(msgId, "Upload failed: $detail")
                 scheduleRetryInFiveMinutes(context)
                 if (!silent) postToast(context, "Upload failed: $detail")
@@ -1176,7 +1176,7 @@ data class CachedUpdateBanner(
 )
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.7.0"
+    const val CURRENT_VERSION = "2.7.2"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     private const val PREFS_UPDATE = "smartcomm_update_banner_prefs"
