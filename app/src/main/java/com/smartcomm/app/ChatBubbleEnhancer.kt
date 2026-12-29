@@ -21,6 +21,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -31,9 +33,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ChatBubbleEnhancer {
 
-    private const val TAG_ENHANCER_INSTALLED = "sc_chat_enhancer_installed"
     private const val TAG_PHONE_CHIPS_ROW = "sc_phone_chips_row"
     private val lifecycleInstalled = AtomicBoolean(false)
+    private val installedRoots = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
 
     private data class ExtractedContact(val number: String, val contactName: String)
 
@@ -49,7 +51,7 @@ object ChatBubbleEnhancer {
             override fun onActivityResumed(activity: Activity) { attachIfChatActivity(activity) }
             override fun onActivityPaused(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {}
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle?) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
     }
@@ -57,11 +59,10 @@ object ChatBubbleEnhancer {
     fun attachIfChatActivity(activity: Activity) {
         if (activity.javaClass.simpleName != "ChatActivity") return
         val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
-        if (contentRoot.getTag(TAG_ENHANCER_INSTALLED.hashCode()) == true) {
+        if (!installedRoots.add(contentRoot)) {
             contentRoot.post { scanChatTree(activity, contentRoot) }
             return
         }
-        contentRoot.setTag(TAG_ENHANCER_INSTALLED.hashCode(), true)
         val listener = ViewTreeObserver.OnGlobalLayoutListener {
             if (!activity.isFinishing && !activity.isDestroyed) scanChatTree(activity, contentRoot)
         }
