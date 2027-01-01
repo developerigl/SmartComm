@@ -153,6 +153,9 @@ object MessageStore {
         list.add(0, msg)
         list.sortByDescending { it.timestamp }
         saveAllMessages(context, list.take(2500))
+        if (msg.isIncoming) {
+            SmartNotifEnhancer.onIncomingMessageSaved(context.applicationContext, msg)
+        }
     }
 
     @Synchronized
@@ -310,6 +313,9 @@ object MessageStore {
             if (newStatus == MessageStatus.QUEUED_RETRY || newStatus > current.status) {
                 list[idx] = current.copy(status = newStatus)
                 saveAllMessages(context, list)
+                if (newStatus == MessageStatus.DISPATCHED || newStatus == MessageStatus.DELIVERED) {
+                    LinkedDevicesManager.triggerEventDrivenSyncIfLinked(context.applicationContext)
+                }
             }
         }
     }
@@ -331,6 +337,61 @@ object MessageStore {
             }
         }
         if (updated) saveAllMessages(context, list)
+    }
+
+    fun getPinnedKeys(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS_THREAD_META, Context.MODE_PRIVATE)
+            .getStringSet("pinned_keys", emptySet()) ?: emptySet()
+
+    fun isThreadPinned(context: Context, number: String): Boolean =
+        getPinnedKeys(context).contains(ContactAndCallStore.normalizeNumber(number))
+
+    fun togglePinThread(context: Context, number: String): Pair<Boolean, String> {
+        val key = ContactAndCallStore.normalizeNumber(number)
+        val current = getPinnedKeys(context).toMutableSet()
+        return if (current.contains(key)) {
+            current.remove(key)
+            context.getSharedPreferences(PREFS_THREAD_META, Context.MODE_PRIVATE).edit().putStringSet("pinned_keys", current).apply()
+            Pair(false, "Conversation unpinned")
+        } else {
+            if (current.size >= 3) Pair(false, "Maximum 3 pinned chats reached — unpin one first")
+            else {
+                current.add(key)
+                context.getSharedPreferences(PREFS_THREAD_META, Context.MODE_PRIVATE).edit().putStringSet("pinned_keys", current).apply()
+                Pair(true, "Pinned to top of Chats")
+            }
+        }
+    }
+
+    fun getDraft(context: Context, number: String): String {
+        val key = ContactAndCallStore.normalizeNumber(number)
+        if (key.isBlank()) return ""
+        return context.getSharedPreferences("smartcomm_chat_drafts", Context.MODE_PRIVATE).getString("d_$key", "").orEmpty()
+    }
+
+    fun setDraft(context: Context, number: String, text: String) {
+        val key = ContactAndCallStore.normalizeNumber(number)
+        if (key.isBlank()) return
+        val editor = context.getSharedPreferences("smartcomm_chat_drafts", Context.MODE_PRIVATE).edit()
+        if (text.isBlank()) editor.remove("d_$key") else editor.putString("d_$key", text.take(1500))
+        editor.apply()
+    }
+
+    fun getBlockedNumbers(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS_THREAD_META, Context.MODE_PRIVATE)
+            .getStringSet("blocked_numbers", emptySet()) ?: emptySet()
+
+    fun isNumberBlocked(context: Context, number: String): Boolean {
+        val key = ContactAndCallStore.normalizeNumber(number)
+        return key.isNotBlank() && getBlockedNumbers(context).contains(key)
+    }
+
+    fun setNumberBlocked(context: Context, number: String, blocked: Boolean) {
+        val key = ContactAndCallStore.normalizeNumber(number)
+        if (key.isBlank()) return
+        val current = getBlockedNumbers(context).toMutableSet()
+        if (blocked) current.add(key) else current.remove(key)
+        context.getSharedPreferences(PREFS_THREAD_META, Context.MODE_PRIVATE).edit().putStringSet("blocked_numbers", current).apply()
     }
 
     fun getThreads(context: Context): List<ContactThread> {
@@ -1176,7 +1237,7 @@ data class CachedUpdateBanner(
 )
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.7.2"
+    const val CURRENT_VERSION = "2.7.3"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     private const val PREFS_UPDATE = "smartcomm_update_banner_prefs"

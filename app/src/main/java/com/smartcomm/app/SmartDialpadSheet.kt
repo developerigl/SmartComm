@@ -14,17 +14,16 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 
-/**
- * New Year 2027 Midnight Gold Dialpad with native long-press Paste, cursor editing,
- * and a dedicated one-tap Paste button that extracts phone numbers from any copied text.
- */
 object SmartDialpadSheet {
 
     private val PHONE_CANDIDATE_REGEX = Regex("""(?:\+?\d[\d\s\-().]{5,18}\d)""")
@@ -33,15 +32,11 @@ object SmartDialpadSheet {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return ""
         val pure = trimmed.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
-        if (trimmed.none { it.isLetter() } && pure.isNotBlank()) {
-            return normalizeLeadingPlus(pure)
-        }
+        if (trimmed.none { it.isLetter() } && pure.isNotBlank()) return normalizeLeadingPlus(pure)
         val match = PHONE_CANDIDATE_REGEX.find(trimmed)
         if (match != null) {
             val cleaned = match.value.filter { it.isDigit() || it == '+' }
-            if (cleaned.count { it.isDigit() } in 7..15) {
-                return normalizeLeadingPlus(cleaned)
-            }
+            if (cleaned.count { it.isDigit() } in 7..15) return normalizeLeadingPlus(cleaned)
         }
         return if (pure.count { it.isDigit() } >= 3) normalizeLeadingPlus(pure) else ""
     }
@@ -53,20 +48,50 @@ object SmartDialpadSheet {
         return if (startsPlus) "+$rest" else rest
     }
 
-    fun showPhoneNumberActionSheet(
-        activity: Activity,
-        number: String,
-        guessedName: String = "",
-        onSaved: () -> Unit = {}
-    ) {
+    private fun nameToT9Digits(name: String): String {
+        val sb = StringBuilder(name.length)
+        for (ch in name.lowercase(Locale.US)) {
+            when (ch) {
+                'a', 'b', 'c' -> sb.append('2')
+                'd', 'e', 'f' -> sb.append('3')
+                'g', 'h', 'i' -> sb.append('4')
+                'j', 'k', 'l' -> sb.append('5')
+                'm', 'n', 'o' -> sb.append('6')
+                'p', 'q', 'r', 's' -> sb.append('7')
+                't', 'u', 'v' -> sb.append('8')
+                'w', 'x', 'y', 'z' -> sb.append('9')
+                in '0'..'9' -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun readClipboardPhoneNumber(context: Context): String {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+            if (!cm.hasPrimaryClip()) return ""
+            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+            if (clipText.isBlank()) return ""
+            val extracted = extractDialableNumber(clipText)
+            if (extracted.count { it.isDigit() } in 7..15) extracted else ""
+        } catch (_: Exception) { "" }
+    }
+
+    fun showPhoneNumberActionSheet(activity: Activity, number: String, guessedName: String = "", onSaved: () -> Unit = {}) {
         if (activity.isFinishing || activity.isDestroyed) return
         val resolved = ContactAndCallStore.resolveContactName(activity, number)
+        val isSaved = ContactAndCallStore.isSavedInContacts(activity, number)
         val displayTitle = when {
             resolved != number && resolved != "Unknown" -> "$resolved ($number)"
             guessedName.isNotBlank() -> "$guessedName ($number)"
             else -> number
         }
-        val items = arrayOf("📞 Call $number", "💬 Message $number", "👤 Save to Contacts", "📋 Copy Number")
+        val items = arrayOf(
+            "📞 Call $number",
+            "💬 Message $number",
+            if (isSaved) "✏️ Edit Contact" else "👤 Add to Contacts",
+            "📋 Copy Number"
+        )
         AlertDialog.Builder(activity)
             .setTitle(displayTitle)
             .setItems(items) { _, which ->
@@ -74,16 +99,13 @@ object SmartDialpadSheet {
                     0 -> UiHelpers.placeCall(activity, number)
                     1 -> {
                         val targetName = if (resolved != number && resolved != "Unknown") resolved else guessedName.ifBlank { number }
-                        activity.startActivity(
-                            Intent(activity, ChatActivity::class.java).apply {
-                                putExtra(ChatActivity.EXTRA_NUMBER, number)
-                                putExtra(ChatActivity.EXTRA_NAME, targetName)
-                            }
-                        )
+                        activity.startActivity(Intent(activity, ChatActivity::class.java).apply {
+                            putExtra(ChatActivity.EXTRA_NUMBER, number); putExtra(ChatActivity.EXTRA_NAME, targetName)
+                        })
                     }
                     2 -> {
                         val preName = if (resolved != number && resolved != "Unknown") resolved else guessedName
-                        showSaveContactDialog(activity, number, preName, onSaved)
+                        SmartContactEditor.openEditOrAddContact(activity, number, preName, onSaved)
                     }
                     3 -> {
                         val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -98,56 +120,59 @@ object SmartDialpadSheet {
 
     fun show(activity: Activity, initialNumber: String = "", onContactChanged: () -> Unit = {}) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val dialog = Dialog(activity)
+
+        var allContacts: List<ContactEntry> = emptyList()
+        Thread {
+            try { allContacts = ContactAndCallStore.getAllContacts(activity.applicationContext, "") } catch (_: Exception) {}
+        }.start()
+
+        var clipboardPromptChecked = false
+        var checkClipboardPrompt: (() -> Unit)? = null
+
+        val dialog = object : Dialog(activity) {
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                if (hasFocus && !clipboardPromptChecked) checkClipboardPrompt?.invoke()
+            }
+        }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = SnowCapCardDrawable(
-                activity,
-                fillColor = Color.parseColor(ChristmasTheme.BG_NIGHT),
-                strokeColor = Color.parseColor(ChristmasTheme.WARM_GOLD),
-                cornerDp = 22f,
-                showSnowCap = true
-            )
+            background = SnowCapCardDrawable(activity, fillColor = Color.parseColor(ChristmasTheme.BG_NIGHT), strokeColor = Color.parseColor(ChristmasTheme.WARM_GOLD), cornerDp = 22f, showSnowCap = true)
             val pad = UiHelpers.dp(activity, 16)
-            setPadding(pad, UiHelpers.dp(activity, 18), pad, UiHelpers.dp(activity, 16))
+            setPadding(pad, UiHelpers.dp(activity, 14), pad, UiHelpers.dp(activity, 16))
         }
 
-        val headerRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = UiHelpers.dp(activity, 10)
-            }
+        val topRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 8) }
         }
-        headerRow.addView(TextView(activity).apply {
-            text = "✨ SmartComm Dialpad • 2027"
-            setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD))
-            textSize = 14f; typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        topRow.addView(View(activity).apply { layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(activity, 32), 1) })
+        val handleWrap = LinearLayout(activity).apply { gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
+        handleWrap.addView(View(activity).apply {
+            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#3B4D6B"), 4)
+            layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(activity, 42), UiHelpers.dp(activity, 4))
         })
-        headerRow.addView(TextView(activity).apply {
-            text = "✕"; textSize = 16f; setTextColor(Color.parseColor("#CBD5E1"))
-            setPadding(UiHelpers.dp(activity, 10), UiHelpers.dp(activity, 4), UiHelpers.dp(activity, 4), UiHelpers.dp(activity, 4))
+        topRow.addView(handleWrap)
+        topRow.addView(TextView(activity).apply {
+            text = "✕"; textSize = 16f; setTextColor(Color.parseColor("#CBD5E1")); gravity = Gravity.CENTER
+            setPadding(UiHelpers.dp(activity, 8), UiHelpers.dp(activity, 2), UiHelpers.dp(activity, 4), UiHelpers.dp(activity, 2))
             setOnClickListener { dialog.dismiss() }
         })
-        root.addView(headerRow)
+        root.addView(topRow)
 
         val inputRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.SEARCH_BG), 16, Color.parseColor(ChristmasTheme.CARD_STROKE))
-            setPadding(UiHelpers.dp(activity, 12), UiHelpers.dp(activity, 6), UiHelpers.dp(activity, 8), UiHelpers.dp(activity, 6))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = UiHelpers.dp(activity, 6)
-            }
+            setPadding(UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 8), UiHelpers.dp(activity, 8), UiHelpers.dp(activity, 8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 8) }
         }
 
         val etNumber = EditText(activity).apply {
-            hint = "Enter or paste number"
+            hint = "Enter phone number"
             setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#7D8DA6"))
-            textSize = 21f; typeface = Typeface.DEFAULT_BOLD; background = null
+            textSize = 22f; typeface = Typeface.DEFAULT_BOLD; background = null
             isSingleLine = true; gravity = Gravity.CENTER_VERTICAL
             inputType = InputType.TYPE_CLASS_PHONE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) showSoftInputOnFocus = false
@@ -159,72 +184,101 @@ object SmartDialpadSheet {
             }
         }
 
-        val btnPaste = TextView(activity).apply {
-            text = "Paste"; textSize = 12f; typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#FEF3C7")); gravity = Gravity.CENTER
-            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#2A2212"), 12, Color.parseColor(ChristmasTheme.WARM_GOLD))
-            setPadding(UiHelpers.dp(activity, 10), UiHelpers.dp(activity, 7), UiHelpers.dp(activity, 10), UiHelpers.dp(activity, 7))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = UiHelpers.dp(activity, 6)
-            }
-            setOnClickListener {
-                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
-                if (clipText.isBlank()) {
-                    Toast.makeText(activity, "Clipboard is empty", Toast.LENGTH_SHORT).show(); return@setOnClickListener
-                }
-                val extracted = extractDialableNumber(clipText)
-                if (extracted.isBlank()) {
-                    Toast.makeText(activity, "No phone number found in clipboard text", Toast.LENGTH_SHORT).show(); return@setOnClickListener
-                }
-                etNumber.setText(extracted); etNumber.setSelection(extracted.length)
-                Toast.makeText(activity, "Pasted: $extracted", Toast.LENGTH_SHORT).show()
-            }
-        }
-
         val btnBackspace = TextView(activity).apply {
-            text = "⌫"; textSize = 18f; setTextColor(Color.parseColor("#CBD5E1")); gravity = Gravity.CENTER
-            setPadding(UiHelpers.dp(activity, 10), UiHelpers.dp(activity, 6), UiHelpers.dp(activity, 6), UiHelpers.dp(activity, 6))
+            text = "⌫"; textSize = 19f; setTextColor(Color.parseColor("#CBD5E1")); gravity = Gravity.CENTER
+            setPadding(UiHelpers.dp(activity, 12), UiHelpers.dp(activity, 6), UiHelpers.dp(activity, 8), UiHelpers.dp(activity, 6))
             setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 val txt = etNumber.text ?: return@setOnClickListener
                 val s = etNumber.selectionStart.coerceAtLeast(0); val e = etNumber.selectionEnd.coerceAtLeast(0)
                 if (s != e) txt.delete(minOf(s, e), maxOf(s, e))
                 else if (s > 0) txt.delete(s - 1, s)
                 else if (txt.isNotEmpty()) txt.delete(txt.length - 1, txt.length)
             }
-            setOnLongClickListener { etNumber.setText(""); true }
+            setOnLongClickListener { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); etNumber.setText(""); true }
         }
-
-        inputRow.addView(etNumber); inputRow.addView(btnPaste); inputRow.addView(btnBackspace)
+        inputRow.addView(etNumber); inputRow.addView(btnBackspace)
         root.addView(inputRow)
 
-        val tvMatchHint = TextView(activity).apply {
-            text = "Long-press box or tap Paste to dial any copied number"
-            textSize = 11.5f; setTextColor(Color.parseColor("#94A3B8")); gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = UiHelpers.dp(activity, 10)
-            }
+        var detectedClipboardNumber = ""
+        val clipPromptCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#18253E"), 14, Color.parseColor(ChristmasTheme.WARM_GOLD))
+            val cp = UiHelpers.dp(activity, 10); setPadding(cp, cp, cp, cp)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 8) }
         }
-        root.addView(tvMatchHint)
+        val tvClipPromptTitle = TextView(activity).apply { textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#FEF3C7")) }
+        val tvClipPromptSub = TextView(activity).apply {
+            text = "Do you want to paste this number here?"; textSize = 11.5f; setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, UiHelpers.dp(activity, 2), 0, UiHelpers.dp(activity, 8))
+        }
+        val clipBtnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        clipBtnRow.addView(TextView(activity).apply {
+            text = "No"; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#CBD5E1")); gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#24344A"), 10, Color.parseColor(ChristmasTheme.CARD_STROKE))
+            setPadding(UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 6), UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = UiHelpers.dp(activity, 8) }
+            setOnClickListener { clipPromptCard.visibility = View.GONE }
+        })
+        clipBtnRow.addView(TextView(activity).apply {
+            text = "Yes, Paste"; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.HOLLY_EMERALD), 10, Color.parseColor(ChristmasTheme.WARM_GOLD))
+            setPadding(UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 6), UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 6))
+            setOnClickListener {
+                if (detectedClipboardNumber.isNotBlank()) { etNumber.setText(detectedClipboardNumber); etNumber.setSelection(detectedClipboardNumber.length) }
+                clipPromptCard.visibility = View.GONE
+            }
+        })
+        clipPromptCard.addView(tvClipPromptTitle); clipPromptCard.addView(tvClipPromptSub); clipPromptCard.addView(clipBtnRow)
+        root.addView(clipPromptCard)
+
+        val llT9Matches = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 8) }
+        }
+        root.addView(llT9Matches)
 
         var sanitizing = false
-        fun refreshMatchHint(current: String) {
+        fun refreshT9Matches(current: String) {
             val clean = current.trim()
-            if (clean.count { it.isDigit() } >= 5) {
-                val resolved = ContactAndCallStore.resolveContactName(activity, clean)
-                if (resolved != clean && resolved != "Unknown") {
-                    tvMatchHint.text = "Saved Contact: $resolved"
-                    tvMatchHint.setTextColor(Color.parseColor("#6EE7B7"))
+            if (clean.isNotEmpty()) clipPromptCard.visibility = View.GONE
+            val digitsOnly = clean.filter { it.isDigit() }
+            if (digitsOnly.length < 2) { llT9Matches.removeAllViews(); llT9Matches.visibility = View.GONE; return }
+
+            val matches = allContacts.filter { c ->
+                c.number.filter { it.isDigit() }.contains(digitsOnly) || nameToT9Digits(c.name).contains(digitsOnly)
+            }.take(3)
+
+            llT9Matches.removeAllViews()
+            if (matches.isEmpty()) {
+                val exact = if (digitsOnly.length >= 5) ContactAndCallStore.resolveContactName(activity, clean) else clean
+                if (exact != clean && exact != "Unknown") {
+                    llT9Matches.addView(TextView(activity).apply { text = "Saved Contact: $exact"; textSize = 12f; setTextColor(Color.parseColor("#6EE7B7")); gravity = Gravity.CENTER })
+                    llT9Matches.visibility = View.VISIBLE
                 } else {
-                    tvMatchHint.text = "Ready to Call, Chat, or Save"
-                    tvMatchHint.setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD))
+                    llT9Matches.visibility = View.GONE
                 }
-            } else {
-                tvMatchHint.text = "Long-press box or tap Paste to dial any copied number"
-                tvMatchHint.setTextColor(Color.parseColor("#94A3B8"))
+                return
             }
+
+            for (entry in matches) {
+                val chip = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#16233A"), 12, Color.parseColor(ChristmasTheme.CARD_STROKE))
+                    setPadding(UiHelpers.dp(activity, 12), UiHelpers.dp(activity, 7), UiHelpers.dp(activity, 12), UiHelpers.dp(activity, 7))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 4) }
+                    setOnClickListener {
+                        sanitizing = true; etNumber.setText(entry.number); etNumber.setSelection(entry.number.length); sanitizing = false
+                        llT9Matches.visibility = View.GONE
+                    }
+                }
+                chip.addView(TextView(activity).apply { text = entry.name; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); isSingleLine = true; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+                chip.addView(TextView(activity).apply { text = entry.number; textSize = 12f; setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN)) })
+                llT9Matches.addView(chip)
+            }
+            llT9Matches.visibility = View.VISIBLE
         }
-        refreshMatchHint(etNumber.text.toString())
+        refreshT9Matches(etNumber.text.toString())
 
         etNumber.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -236,17 +290,30 @@ object SmartDialpadSheet {
                     val cleaned = extractDialableNumber(raw)
                     if (cleaned.isNotBlank() && cleaned != raw) {
                         sanitizing = true; etNumber.setText(cleaned); etNumber.setSelection(cleaned.length); sanitizing = false
-                        refreshMatchHint(cleaned); return
+                        refreshT9Matches(cleaned); return
                     }
                 }
-                refreshMatchHint(raw)
+                refreshT9Matches(raw)
             }
         })
 
-        fun insertChar(ch: String) {
+        checkClipboardPrompt = {
+            if (!clipboardPromptChecked && etNumber.text.isNullOrBlank()) {
+                val found = readClipboardPhoneNumber(activity)
+                if (found.isNotBlank()) {
+                    clipboardPromptChecked = true; detectedClipboardNumber = found
+                    val resolved = ContactAndCallStore.resolveContactName(activity, found)
+                    val label = if (resolved != found && resolved != "Unknown") "$resolved ($found)" else found
+                    tvClipPromptTitle.text = "📋 Copied number: $label"
+                    clipPromptCard.visibility = View.VISIBLE
+                }
+            }
+        }
+
+        fun insertChar(view: View, ch: String) {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             val txt = etNumber.text ?: return
-            val s = etNumber.selectionStart.coerceIn(0, txt.length)
-            val e = etNumber.selectionEnd.coerceIn(0, txt.length)
+            val s = etNumber.selectionStart.coerceIn(0, txt.length); val e = etNumber.selectionEnd.coerceIn(0, txt.length)
             txt.replace(minOf(s, e), maxOf(s, e), ch)
         }
 
@@ -259,19 +326,15 @@ object SmartDialpadSheet {
         for (rowData in rows) {
             val rowLayout = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = UiHelpers.dp(activity, 8)
-                }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 8) }
             }
             for ((digit, sub) in rowData) {
                 val keyBtn = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                     background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.CARD_DARK), 16, Color.parseColor(ChristmasTheme.CARD_STROKE))
-                    layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(activity, 56), 1f).apply {
-                        marginStart = UiHelpers.dp(activity, 4); marginEnd = UiHelpers.dp(activity, 4)
-                    }
-                    setOnClickListener { insertChar(digit) }
-                    if (digit == "0") setOnLongClickListener { insertChar("+"); true }
+                    layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(activity, 56), 1f).apply { marginStart = UiHelpers.dp(activity, 4); marginEnd = UiHelpers.dp(activity, 4) }
+                    setOnClickListener { insertChar(it, digit) }
+                    if (digit == "0") setOnLongClickListener { insertChar(it, "+"); true }
                 }
                 keyBtn.addView(TextView(activity).apply { text = digit; textSize = 21f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER })
                 if (sub.isNotEmpty()) keyBtn.addView(TextView(activity).apply { text = sub; textSize = 9.5f; setTextColor(Color.parseColor("#94A3B8")); gravity = Gravity.CENTER })
@@ -290,11 +353,10 @@ object SmartDialpadSheet {
             layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(activity, 50), 1f).apply { marginEnd = UiHelpers.dp(activity, 6) }
             setOnClickListener {
                 val num = extractDialableNumber(etNumber.text.toString()).ifBlank { etNumber.text.toString().trim() }
-                if (num.isBlank()) { Toast.makeText(activity, "Enter or paste a phone number first", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+                if (num.isBlank()) { Toast.makeText(activity, "Enter a phone number first", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
                 dialog.dismiss()
                 activity.startActivity(Intent(activity, ChatActivity::class.java).apply {
-                    putExtra(ChatActivity.EXTRA_NUMBER, num)
-                    putExtra(ChatActivity.EXTRA_NAME, ContactAndCallStore.resolveContactName(activity, num))
+                    putExtra(ChatActivity.EXTRA_NUMBER, num); putExtra(ChatActivity.EXTRA_NAME, ContactAndCallStore.resolveContactName(activity, num))
                 })
             }
         })
@@ -304,7 +366,7 @@ object SmartDialpadSheet {
             layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(activity, 50), 1.35f).apply { marginStart = UiHelpers.dp(activity, 4); marginEnd = UiHelpers.dp(activity, 4) }
             setOnClickListener {
                 val num = extractDialableNumber(etNumber.text.toString()).ifBlank { etNumber.text.toString().trim() }
-                if (num.isBlank()) { Toast.makeText(activity, "Enter or paste a phone number first", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+                if (num.isBlank()) { Toast.makeText(activity, "Enter a phone number first", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
                 dialog.dismiss(); UiHelpers.placeCall(activity, num)
             }
         })
@@ -314,7 +376,7 @@ object SmartDialpadSheet {
             layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(activity, 50), 0.9f).apply { marginStart = UiHelpers.dp(activity, 6) }
             setOnClickListener {
                 val num = extractDialableNumber(etNumber.text.toString()).ifBlank { etNumber.text.toString().trim() }
-                dialog.dismiss(); showSaveContactDialog(activity, num, "", onContactChanged)
+                dialog.dismiss(); SmartContactEditor.openEditOrAddContact(activity, num, "", onContactChanged)
             }
         })
         root.addView(actionRow)
@@ -325,39 +387,11 @@ object SmartDialpadSheet {
             setLayout((activity.resources.displayMetrics.widthPixels * 0.94f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
         }
+        dialog.setOnShowListener { root.postDelayed({ checkClipboardPrompt?.invoke() }, 120L) }
         dialog.show()
     }
 
     fun showSaveContactDialog(activity: Activity, prefillNumber: String = "", prefillName: String = "", onSaved: () -> Unit = {}) {
-        if (activity.isFinishing || activity.isDestroyed) return
-        val pad = UiHelpers.dp(activity, 18)
-        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, UiHelpers.dp(activity, 12), pad, UiHelpers.dp(activity, 4)) }
-        val etName = EditText(activity).apply {
-            hint = "Contact Full Name"; setText(prefillName); setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#94A3B8"))
-            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.CARD_DARK), 12, Color.parseColor(ChristmasTheme.CARD_STROKE))
-            val ep = UiHelpers.dp(activity, 12); setPadding(ep, ep, ep, ep)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 10) }
-        }
-        val etNum = EditText(activity).apply {
-            hint = "Phone Number (e.g. +2557...)"; inputType = InputType.TYPE_CLASS_PHONE
-            setText(extractDialableNumber(prefillNumber).ifBlank { prefillNumber.trim() })
-            setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#94A3B8"))
-            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.CARD_DARK), 12, Color.parseColor(ChristmasTheme.CARD_STROKE))
-            val ep = UiHelpers.dp(activity, 12); setPadding(ep, ep, ep, ep)
-        }
-        box.addView(etName); box.addView(etNum)
-        AlertDialog.Builder(activity)
-            .setTitle("Save Contact").setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val name = etName.text.toString().trim()
-                val num = extractDialableNumber(etNum.text.toString()).ifBlank { etNum.text.toString().trim() }
-                if (name.isBlank() || num.isBlank()) { Toast.makeText(activity, "Enter both name and phone number", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
-                if (ContactAndCallStore.saveContactToGmail(activity, name, num)) {
-                    Toast.makeText(activity, "Saved $name ($num)", Toast.LENGTH_SHORT).show(); onSaved()
-                } else {
-                    Toast.makeText(activity, "Allow Contacts permission to save contacts", Toast.LENGTH_LONG).show()
-                }
-            }
-            .setNegativeButton("Cancel", null).show()
+        SmartContactEditor.openEditOrAddContact(activity, prefillNumber, prefillName, onSaved)
     }
 }

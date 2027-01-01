@@ -47,7 +47,8 @@ data class RemoteChatMessage(
     val id: String,
     val body: String,
     val isIncoming: Boolean,
-    val timestamp: Long
+    val timestamp: Long,
+    val status: Int = MessageStatus.DISPATCHED
 )
 
 data class RemoteChatThread(
@@ -101,6 +102,30 @@ object LinkedDevicesManager {
         return room.isNotBlank() && secret.isNotBlank()
     }
 
+    fun isLiveRelayEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("live_relay_enabled", false)
+
+    fun setLiveRelayEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("live_relay_enabled", enabled).apply()
+        if (enabled && isLinked(context)) LinkedRelayForegroundService.start(context)
+        else LinkedRelayForegroundService.stop(context)
+    }
+
+    fun ensureLiveRelayIfEnabled(context: Context) {
+        if (isLinked(context) && isLiveRelayEnabled(context) && !LinkedRelayForegroundService.isRunning) {
+            LinkedRelayForegroundService.start(context)
+        }
+    }
+
+    fun statusBadgeForRemote(status: Int): String = when (status) {
+        MessageStatus.QUEUED_RETRY -> "⏳ Queued"
+        MessageStatus.SENT_TO_CARRIER -> "⏳ Sending"
+        MessageStatus.DISPATCHED -> "✓ Sent"
+        MessageStatus.DELIVERED -> "✓✓ Delivered"
+        MessageStatus.READ -> "✓✓ Delivered"
+        else -> "✓ Sent"
+    }
+
     fun getRoomId(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("room_id", "").orEmpty()
 
@@ -137,12 +162,12 @@ object LinkedDevicesManager {
     private fun getPairSecret(context: Context): String {
         val enc = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("pair_secret_enc", "").orEmpty()
         if (enc.isBlank()) return ""
-        return SecurityVault.decrypt(enc).trim()
+        return SecurityVault.decrypt(enc).trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
     }
 
     fun savePairing(context: Context, roomId: String, secret: String, localLabel: String): Boolean {
         val cleanRoom = roomId.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
-        val cleanSecret = secret.trim()
+        val cleanSecret = secret.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
         if (cleanRoom.length < 6 || cleanSecret.length < 8) return false
         val encSecret = SecurityVault.encryptStrict(cleanSecret) ?: return false
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -157,6 +182,7 @@ object LinkedDevicesManager {
     }
 
     fun unlinkDevice(context: Context) {
+        LinkedRelayForegroundService.stop(context)
         cachedRemoteSnapshot = null
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         try {
@@ -328,8 +354,12 @@ object LinkedDevicesManager {
             appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putLong("last_sync_ms", System.currentTimeMillis()).apply()
 
-            return if (foundPeer) Pair(true, "Synced with ${getRemoteLabel(appCtx)}")
-            else Pair(true, "Uploaded! Waiting for second phone to link with same code")
+            val snap = cachedRemoteSnapshot
+            return if (foundPeer && snap != null) {
+                Pair(true, "Synced with ${snap.deviceLabel} (${snap.threads.size} chats, ${snap.calls.size} calls)")
+            } else {
+                Pair(true, "Uploaded! Now link & tap Sync Now on your second phone")
+            }
         } catch (e: Exception) {
             return Pair(false, e.message ?: "Sync failed")
         }
@@ -406,10 +436,33 @@ object LinkedDevicesManager {
                 "Waiting for second phone to enter this Pairing Code."
             }
 
+            val liveOn = isLiveRelayEnabled(activity)
             root.addView(TextView(activity).apply {
-                text = "Status: CONNECTED (E2EE AES-256-GCM)\nThis Phone: ${getLocalLabel(activity)}\n$peerInfo\nLast Sync: $lastTxt\n\nPairing Code (Enter on your other phone):\n$fullCode"
+                text = "Status: CONNECTED (E2EE AES-256-GCM)\nThis Phone: ${getLocalLabel(activity)}\n$peerInfo\nLast Sync: $lastTxt\nLive Relay (5s Instant Sync): ${if (liveOn) "ON ✓" else "OFF"}\n\nPairing Code (Enter on your other phone):\n$fullCode"
                 setTextColor(Color.parseColor("#E6F4FF"))
                 textSize = 13f
+            })
+            root.addView(TextView(activity).apply {
+                text = if (liveOn) "⚡ Live Relay Mode: ON (Tap to Pause)" else "⚡ Enable Live Relay Mode (5s Instant Sync)"
+                textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(if (liveOn) "#0D3B2E" else "#1D2D4D"), 12, Color.parseColor(if (liveOn) ChristmasTheme.HOLLY_EMERALD else ChristmasTheme.WARM_GOLD))
+                val bp = UiHelpers.dp(activity, 10); setPadding(bp, bp, bp, bp)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = UiHelpers.dp(activity, 12) }
+                setOnClickListener {
+                    val next = !isLiveRelayEnabled(activity)
+                    setLiveRelayEnabled(activity, next)
+                    text = if (next) "⚡ Live Relay Mode: ON (Tap to Pause)" else "⚡ Enable Live Relay Mode (5s Instant Sync)"
+                    background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(if (next) "#0D3B2E" else "#1D2D4D"), 12, Color.parseColor(if (next) ChristmasTheme.HOLLY_EMERALD else ChristmasTheme.WARM_GOLD))
+                    Toast.makeText(activity, if (next) "Live Relay ON — remote SMS & delivery ticks sync every 5s" else "Live Relay paused", Toast.LENGTH_LONG).show()
+                }
+            })
+            root.addView(TextView(activity).apply {
+                text = "🛡 Optimize Background Sync (All Phone Brands)"
+                textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#BAE6FD")); gravity = Gravity.CENTER
+                background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#131D34"), 12, Color.parseColor(ChristmasTheme.ICE_CYAN))
+                val bp = UiHelpers.dp(activity, 9); setPadding(bp, bp, bp, bp)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = UiHelpers.dp(activity, 8) }
+                setOnClickListener { UniversalOemHelper.openBackgroundReliabilityDialog(activity) }
             })
 
             AlertDialog.Builder(activity)
@@ -481,7 +534,8 @@ object LinkedDevicesManager {
                             onChanged()
                         }
                     } else {
-                        val parts = entered.split("-", limit = 2)
+                        val normalizedCode = entered.replace("\n", "").replace(" ", "").trim()
+                        val parts = normalizedCode.split("-", limit = 2)
                         if (parts.size != 2 || !savePairing(activity, parts[0], parts[1], label)) {
                             Toast.makeText(activity, "Invalid format. Paste the full ROOM-SECRET code.", Toast.LENGTH_LONG).show()
                         } else {
@@ -499,72 +553,157 @@ object LinkedDevicesManager {
         }
     }
 
+    fun showNewRemoteSmsDialog(activity: Activity, onQueued: () -> Unit = {}) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val remoteName = getRemoteLabel(activity)
+        val pad = UiHelpers.dp(activity, 16)
+        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, UiHelpers.dp(activity, 10), pad, UiHelpers.dp(activity, 4)) }
+        val etNum = EditText(activity).apply {
+            hint = "Recipient phone number (e.g. +2557...)"
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#94A3B8"))
+            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.CARD_DARK), 12, Color.parseColor(ChristmasTheme.CARD_STROKE))
+            val ep = UiHelpers.dp(activity, 12); setPadding(ep, ep, ep, ep)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 10) }
+        }
+        val etMsg = EditText(activity).apply {
+            hint = "Message to send via $remoteName's SIM..."; minLines = 3
+            setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#94A3B8"))
+            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.CARD_DARK), 12, Color.parseColor(ChristmasTheme.WARM_GOLD))
+            val ep = UiHelpers.dp(activity, 12); setPadding(ep, ep, ep, ep)
+        }
+        ChatBubbleEnhancer.attachSentenceAutoCap(etMsg)
+        box.addView(etNum); box.addView(etMsg)
+        AlertDialog.Builder(activity)
+            .setTitle("✉ New SMS via $remoteName")
+            .setView(box)
+            .setPositiveButton("Send via $remoteName") { _, _ ->
+                val num = SmartDialpadSheet.extractDialableNumber(etNum.text.toString()).ifBlank { etNum.text.toString().trim() }
+                val txt = etMsg.text.toString().trim()
+                if (num.isBlank() || txt.isBlank()) { Toast.makeText(activity, "Enter both phone number and message", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                sendRemoteSmsCommandAsync(activity, num, txt) { ok, status ->
+                    Toast.makeText(activity, status, Toast.LENGTH_LONG).show()
+                    if (ok) onQueued()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     fun showRemoteThreadViewerDialog(activity: Activity, thread: RemoteChatThread, remotePhoneName: String) {
         if (activity.isFinishing || activity.isDestroyed) return
         val pad = UiHelpers.dp(activity, 14)
-        val container = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, UiHelpers.dp(activity, 8), pad, UiHelpers.dp(activity, 6))
-        }
+        val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, UiHelpers.dp(activity, 8), pad, UiHelpers.dp(activity, 6)) }
 
-        val sv = ScrollView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(activity, 280))
+        val tvLiveStatus = TextView(activity).apply {
+            text = "Live status • Auto-checking $remotePhoneName every 4s"
+            textSize = 11f; setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD))
+            setPadding(0, 0, 0, UiHelpers.dp(activity, 6))
         }
+        container.addView(tvLiveStatus)
+
+        val sv = ScrollView(activity).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(activity, 290)) }
         val msgList = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val tf = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
-        for (m in thread.messages.sortedBy { it.timestamp }.takeLast(30)) {
-            val bubble = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                background = UiHelpers.makeRoundedDrawable(
-                    activity,
-                    Color.parseColor(if (m.isIncoming) ChristmasTheme.CARD_DARK else "#1A3A6A"),
-                    14,
-                    Color.parseColor(if (m.isIncoming) ChristmasTheme.CARD_STROKE else ChristmasTheme.ICE_CYAN)
-                )
-                val bp = UiHelpers.dp(activity, 10); setPadding(bp, bp, bp, bp)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = UiHelpers.dp(activity, 8)
-                    if (m.isIncoming) marginEnd = UiHelpers.dp(activity, 24) else marginStart = UiHelpers.dp(activity, 24)
-                }
-            }
-            bubble.addView(TextView(activity).apply { text = m.body; setTextColor(Color.WHITE); textSize = 13.5f })
-            bubble.addView(TextView(activity).apply {
-                text = (if (m.isIncoming) "Received • " else "Sent • ") + tf.format(Date(m.timestamp))
-                setTextColor(Color.parseColor("#94A3B8")); textSize = 10.5f
-                setPadding(0, UiHelpers.dp(activity, 3), 0, 0)
-            })
-            msgList.addView(bubble)
-        }
         sv.addView(msgList)
-        sv.post { sv.fullScroll(ScrollView.FOCUS_DOWN) }
         container.addView(sv)
 
+        val pendingLocal = ArrayList<RemoteChatMessage>()
+        val targetNorm = ContactAndCallStore.normalizeNumber(thread.number)
+        val tf = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+
+        fun populateBubbles(currentThread: RemoteChatThread) {
+            msgList.removeAllViews()
+            pendingLocal.removeAll { p ->
+                currentThread.messages.any { !it.isIncoming && it.body.trim() == p.body.trim() && it.timestamp >= p.timestamp - 30_000L }
+            }
+            val merged = (currentThread.messages + pendingLocal).sortedBy { it.timestamp }.takeLast(35)
+            for (m in merged) {
+                val bubble = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(if (m.isIncoming) ChristmasTheme.CARD_DARK else "#1A3A6A"), 14, Color.parseColor(if (m.isIncoming) ChristmasTheme.CARD_STROKE else ChristmasTheme.ICE_CYAN))
+                    val bp = UiHelpers.dp(activity, 10); setPadding(bp, bp, bp, bp)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = UiHelpers.dp(activity, 8)
+                        if (m.isIncoming) marginEnd = UiHelpers.dp(activity, 24) else marginStart = UiHelpers.dp(activity, 24)
+                    }
+                }
+                bubble.addView(TextView(activity).apply { text = m.body; setTextColor(Color.WHITE); textSize = 13.5f })
+                val metaText = if (m.isIncoming) "Received • ${tf.format(Date(m.timestamp))}" else "${statusBadgeForRemote(m.status)} • ${tf.format(Date(m.timestamp))}"
+                val metaColor = when {
+                    m.isIncoming -> Color.parseColor("#94A3B8")
+                    m.status >= MessageStatus.DELIVERED -> Color.parseColor("#6EE7B7")
+                    m.status == MessageStatus.DISPATCHED -> Color.parseColor("#80D8FF")
+                    else -> Color.parseColor("#FDE68A")
+                }
+                bubble.addView(TextView(activity).apply { text = metaText; setTextColor(metaColor); textSize = 10.5f; setPadding(0, UiHelpers.dp(activity, 3), 0, 0) })
+                msgList.addView(bubble)
+            }
+            sv.post { sv.fullScroll(ScrollView.FOCUS_DOWN) }
+        }
+        populateBubbles(thread)
+
+        val composerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = UiHelpers.dp(activity, 10) }
+        }
         val etReply = EditText(activity).apply {
             hint = "Reply via $remotePhoneName's SIM..."
             setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#94A3B8"))
             background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.SEARCH_BG), 12, Color.parseColor(ChristmasTheme.WARM_GOLD))
             val ep = UiHelpers.dp(activity, 10); setPadding(ep, ep, ep, ep)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = UiHelpers.dp(activity, 10)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = UiHelpers.dp(activity, 8) }
+        }
+        ChatBubbleEnhancer.attachSentenceAutoCap(etReply)
+
+        val btnSend = TextView(activity).apply {
+            text = "Send"; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.HOLLY_EMERALD), 12, Color.parseColor(ChristmasTheme.WARM_GOLD))
+            setPadding(UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 10), UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 10))
+        }
+        composerRow.addView(etReply); composerRow.addView(btnSend)
+        container.addView(composerRow)
+
+        var dialogOpen = true
+        val liveRefresh = object : Runnable {
+            override fun run() {
+                if (!dialogOpen || activity.isFinishing || activity.isDestroyed) return
+                triggerBackgroundSyncNow(activity) { ok, _ ->
+                    if (!dialogOpen || activity.isFinishing || activity.isDestroyed) return@triggerBackgroundSyncNow
+                    val refreshed = getCachedRemoteSnapshot(activity)?.threads?.firstOrNull { ContactAndCallStore.normalizeNumber(it.number) == targetNorm }
+                    if (refreshed != null) populateBubbles(refreshed)
+                    val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                    tvLiveStatus.text = if (ok) "Live synced with $remotePhoneName at $ts" else "Checking $remotePhoneName..."
+                }
+                mainHandler.postDelayed(this, 4_000L)
             }
         }
-        container.addView(etReply)
 
-        AlertDialog.Builder(activity)
+        btnSend.setOnClickListener {
+            val txt = etReply.text.toString().trim()
+            if (txt.isBlank()) return@setOnClickListener
+            etReply.setText("")
+            val now = System.currentTimeMillis()
+            pendingLocal.add(RemoteChatMessage("pending_$now", txt, false, now, MessageStatus.QUEUED_RETRY))
+            val latest = getCachedRemoteSnapshot(activity)?.threads?.firstOrNull { ContactAndCallStore.normalizeNumber(it.number) == targetNorm } ?: thread
+            populateBubbles(latest)
+            tvLiveStatus.text = "⏳ Queued for $remotePhoneName's SIM..."
+            sendRemoteSmsCommandAsync(activity, thread.number, txt) { ok, status ->
+                if (!dialogOpen) return@sendRemoteSmsCommandAsync
+                tvLiveStatus.text = if (ok) "⏳ Sent to $remotePhoneName — waiting for SIM delivery report..." else "⚠ $status"
+                Toast.makeText(activity, status, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val dlg = AlertDialog.Builder(activity)
             .setTitle("${thread.displayName} (via $remotePhoneName)")
             .setView(container)
-            .setPositiveButton("Send via $remotePhoneName") { _, _ ->
-                val txt = etReply.text.toString().trim()
-                if (txt.isBlank()) return@setPositiveButton
-                sendRemoteSmsCommandAsync(activity, thread.number, txt) { _, status ->
-                    Toast.makeText(activity, status, Toast.LENGTH_LONG).show()
-                }
-            }
-            .setNeutralButton("Call from This Phone") { _, _ ->
-                UiHelpers.placeCall(activity, thread.number)
-            }
+            .setNeutralButton("Call from This Phone") { _, _ -> UiHelpers.placeCall(activity, thread.number) }
             .setNegativeButton("Close", null)
-            .show()
+            .create()
+
+        dlg.setOnDismissListener { dialogOpen = false; mainHandler.removeCallbacks(liveRefresh) }
+        dlg.show()
+        mainHandler.postDelayed(liveRefresh, 3_500L)
     }
 
     private fun buildLocalSnapshotJson(context: Context, myDeviceId: String): String {
@@ -587,6 +726,7 @@ object LinkedDevicesManager {
                     put("body", txt.take(600))
                     put("in", m.isIncoming)
                     put("ts", m.timestamp)
+                    put("st", m.status)
                 })
             }
             tArr.put(JSONObject().apply {
@@ -632,7 +772,7 @@ object LinkedDevicesManager {
                     if (mArr != null) {
                         for (j in 0 until mArr.length()) {
                             val mo = mArr.optJSONObject(j) ?: continue
-                            msgs.add(RemoteChatMessage(mo.optString("id"), mo.optString("body"), mo.optBoolean("in", true), mo.optLong("ts")))
+                            msgs.add(RemoteChatMessage(mo.optString("id"), mo.optString("body"), mo.optBoolean("in", true), mo.optLong("ts"), mo.optInt("st", MessageStatus.DISPATCHED)))
                         }
                     }
                     threads.add(

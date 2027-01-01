@@ -290,6 +290,7 @@ class MainActivity : AppCompatActivity() {
         MessageNotifications.ensureChannels(this)
         ChatBubbleEnhancer.installGlobally(application)
         LinkedDevicesManager.schedulePeriodicSync(this)
+        LinkedDevicesManager.ensureLiveRelayIfEnabled(this)
         snowfallView = ChristmasTheme.attachGentleSnowfall(this)
 
         searchBackCallback = object : OnBackPressedCallback(false) {
@@ -338,7 +339,7 @@ class MainActivity : AppCompatActivity() {
             SmartDialpadSheet.show(this) { refreshCurrentTab() }
         }
         btnAddNewContactInline.setOnClickListener {
-            DialpadSheet.showSaveContactDialog(this) { refreshCurrentTab() }
+            SmartContactEditor.openNewContact(this) { markAllTabsDirty(); refreshCurrentTab(forceRebuild = true) }
         }
 
         btnModeHistory.setOnClickListener {
@@ -421,7 +422,16 @@ class MainActivity : AppCompatActivity() {
             }
             updateSearchBackState()
             updateProfileSwitcherUi()
-            if (LinkedDevicesManager.isLinked(this)) LinkedDevicesManager.triggerBackgroundSyncNow(this) { ok, _ -> if (ok && viewingRemoteProfile) refreshCurrentTab(forceRebuild = true) }
+            if (LinkedDevicesManager.isLinked(this)) {
+                LinkedDevicesManager.triggerBackgroundSyncNow(this) { ok, _ ->
+                    if (ok && !isFinishing && !isDestroyed) {
+                        updateProfileSwitcherUi()
+                        if (viewingRemoteProfile || activeTab == ActiveTab.SECURITY) {
+                            refreshCurrentTab(forceRebuild = true)
+                        }
+                    }
+                }
+            }
             refreshCurrentTab(forceRebuild = true)
             prewarmAdjacentTabInBackground()
             ForceUpdater.maybeCheckForBannerUpdateAsync(this) { banner ->
@@ -528,7 +538,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchTab(tab: ActiveTab) {
+        val tabChanged = (activeTab != tab)
         activeTab = tab
+        if (tabChanged && isSearchActive()) {
+            searchQuery = ""
+            if (::etSearch.isInitialized && etSearch.text?.isNotEmpty() == true) etSearch.setText("")
+            etSearch.clearFocus()
+            updateSearchBackState()
+        }
         updateHeaderOnlineBadge()
         val activeColor = Color.parseColor(ChristmasTheme.BLOSSOM_WARM)
         val inactiveColor = Color.parseColor("#8B9BB4")
@@ -1343,7 +1360,10 @@ class MainActivity : AppCompatActivity() {
         val totalUnread = allModels.count { it.isUnread }
         val totalSnoozed = allModels.count { it.snoozeUntilMs > 0L }
 
+        val pinnedKeys = MessageStore.getPinnedKeys(this)
+        val blockedKeys = MessageStore.getBlockedNumbers(this)
         val uiModels = allModels.filter { m ->
+            if (blockedKeys.contains(m.thread.normalizedKey)) return@filter false
             val matchesFilter = when (filterSnap) {
                 MsgFilter.ALL -> true
                 MsgFilter.UNREAD -> m.isUnread
@@ -1355,7 +1375,10 @@ class MainActivity : AppCompatActivity() {
             m.thread.displayName.contains(querySnap, ignoreCase = true) ||
                 m.thread.displayNumber.contains(querySnap, ignoreCase = true) ||
                 m.previewText.contains(querySnap, ignoreCase = true)
-        }
+        }.sortedWith(
+            compareByDescending<ThreadUiModel> { pinnedKeys.contains(it.thread.normalizedKey) }
+                .thenByDescending { it.thread.lastMessage.timestamp }
+        )
 
         messagesDirty = false
         lastMessagesRenderedKey = "$filterSnap|$querySnap|$dismissedParallelBanner"
@@ -1503,7 +1526,8 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val tvName = TextView(this).apply {
-                        text = "$lockPrefix${thread.displayName}${model.alertBadge}"
+                        val pinPrefix = if (pinnedKeys.contains(thread.normalizedKey)) "📌 " else ""
+                        text = "$pinPrefix$lockPrefix${thread.displayName}${model.alertBadge}"
                         setTextColor(Color.WHITE)
                         textSize = 15f
                         setTypeface(null, if (isUnread) Typeface.BOLD else Typeface.NORMAL)
@@ -1545,7 +1569,8 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val tvPreview = TextView(this).apply {
-                        text = model.previewText.replace("\n", " ")
+                        val draftTxt = MessageStore.getDraft(this@MainActivity, thread.displayNumber)
+                        text = if (draftTxt.isNotBlank()) "Draft: ${draftTxt.replace("\n", " ")}" else model.previewText.replace("\n", " ")
                         setTextColor(
                             when {
                                 isUnread -> Color.WHITE
@@ -1648,13 +1673,16 @@ class MainActivity : AppCompatActivity() {
         val isUnread = model.isUnread
         val isSnoozed = model.snoozeUntilMs > 0L
 
+        val isPinned = MessageStore.isThreadPinned(this, thread.displayNumber)
         val options = mutableListOf(
             if (isUnread) "Mark as Read" else "Mark as Unread",
             if (isSnoozed) "Cancel Snooze" else "Snooze Conversation",
             "Delete Conversation",
             if (currentMode == MessageNotifications.ALERT_MUTE) "Mute Conversation ✓" else "Mute Conversation",
             if (currentMode == MessageNotifications.ALERT_VIBRATE) "Vibrate Only ✓" else "Vibrate Only",
-            if (currentMode == MessageNotifications.ALERT_NORMAL) "Normal Alerts (Sound + Pop-up) ✓" else "Normal Alerts (Sound + Pop-up)"
+            if (currentMode == MessageNotifications.ALERT_NORMAL) "Normal Alerts (Sound + Pop-up) ✓" else "Normal Alerts (Sound + Pop-up)",
+            if (isPinned) "Unpin Conversation" else "📌 Pin to Top",
+            "🚫 Block Number"
         )
 
         AlertDialog.Builder(this)
@@ -1707,6 +1735,25 @@ class MainActivity : AppCompatActivity() {
                         cachedChatModels = null; messagesDirty = true; MessageNotifications.setAlertMode(this, thread.displayNumber, MessageNotifications.ALERT_NORMAL)
                         Toast.makeText(this, "${thread.displayName} alerts restored to Normal", Toast.LENGTH_SHORT).show()
                         renderMessagesTab()
+                    }
+                    6 -> {
+                        val (_, msg) = MessageStore.togglePinThread(this, thread.displayNumber)
+                        cachedChatModels = null; messagesDirty = true
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        renderMessagesTab(forceRebuild = true)
+                    }
+                    7 -> {
+                        AlertDialog.Builder(this)
+                            .setTitle("Block ${thread.displayName}?")
+                            .setMessage("Hide messages and suppress alerts from ${thread.displayNumber}? You can unblock anytime in Security.")
+                            .setPositiveButton("Block") { _, _ ->
+                                MessageStore.setNumberBlocked(this, thread.displayNumber, true)
+                                cachedChatModels = null; messagesDirty = true; callsDirty = true
+                                Toast.makeText(this, "Blocked ${thread.displayName}", Toast.LENGTH_SHORT).show()
+                                renderMessagesTab(forceRebuild = true)
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
                     }
                 }
             }
@@ -2236,19 +2283,33 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // 7f. Live Photo & Video Media Relay Diagnostic Test
+        // 7f. Blocked Numbers Manager (Spam Control)
+        val blockedSet = MessageStore.getBlockedNumbers(this)
         llSecurityList.addView(
-            createDarkButton("📡 Test Photo & Video Media Relay", "#153254") {
-                Toast.makeText(this, "Testing media relay upload connection...", Toast.LENGTH_SHORT).show()
-                SmartRouter.runMediaRelayDiagnosticAsync(this) { report ->
-                    if (!isFinishing && !isDestroyed) {
-                        AlertDialog.Builder(this)
-                            .setTitle("Media Relay Diagnostic")
-                            .setMessage(report)
-                            .setPositiveButton("OK", null)
-                            .show()
-                    }
+            createDarkButton("🚫 Blocked Numbers (${blockedSet.size})", "#1E2530") {
+                val list = MessageStore.getBlockedNumbers(this).sorted()
+                if (list.isEmpty()) {
+                    Toast.makeText(this, "No blocked numbers. Long-press any chat to block.", Toast.LENGTH_LONG).show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Tap a Number to Unblock")
+                        .setItems(list.toTypedArray()) { _, idx ->
+                            val num = list[idx]
+                            MessageStore.setNumberBlocked(this, num, false)
+                            cachedChatModels = null; messagesDirty = true; callsDirty = true
+                            Toast.makeText(this, "Unblocked $num", Toast.LENGTH_SHORT).show()
+                            renderSecurityTab(forceRebuild = true)
+                        }
+                        .setNegativeButton("Close", null)
+                        .show()
                 }
+            }
+        )
+
+        // 7g. Universal Background Sync & Alert Reliability (All Phone Brands)
+        llSecurityList.addView(
+            createDarkButton("🛡 Background Sync & Alert Setup (All Brands)", "#1E2530") {
+                UniversalOemHelper.openBackgroundReliabilityDialog(this)
             }
         )
 
@@ -2648,6 +2709,7 @@ class MainActivity : AppCompatActivity() {
     private fun showTextStatusDialog() {
         val et = EditText(this).apply {
             hint = "Write a New Year 2027 or daily update..."
+            ChatBubbleEnhancer.attachSentenceAutoCap(this)
             minLines = 3
         }
         val box = LinearLayout(this).apply {
@@ -3549,6 +3611,15 @@ class MainActivity : AppCompatActivity() {
             setPadding(UiHelpers.dp(this@MainActivity, 4), 0, 0, UiHelpers.dp(this@MainActivity, 10))
         })
 
+        llMessagesList.addView(TextView(this).apply {
+            text = "✉ New SMS via $remoteName's SIM"
+            textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor("#153254"), 14, Color.parseColor(ChristmasTheme.WARM_GOLD))
+            val bp = UiHelpers.dp(this@MainActivity, 10); setPadding(bp, bp, bp, bp)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+            setOnClickListener { LinkedDevicesManager.showNewRemoteSmsDialog(this@MainActivity) { refreshCurrentTab(forceRebuild = true) } }
+        })
+
         if (snap == null || snap.threads.isEmpty()) {
             addEmptyMessage("No synced conversations from $remoteName yet.\nTap ↻ above or ensure SmartComm v2.7.0 is linked on both phones.", llMessagesList)
             return
@@ -3590,7 +3661,9 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = UiHelpers.dp(this@MainActivity, 12) }
             }
             mid.addView(TextView(this).apply { text = th.displayName; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); isSingleLine = true })
-            mid.addView(TextView(this).apply { text = th.lastPreview; textSize = 12.5f; setTextColor(Color.parseColor("#CBD5E1")); isSingleLine = true })
+            val lastMsg = th.messages.maxByOrNull { it.timestamp }
+            val statusPrefix = if (lastMsg != null && !lastMsg.isIncoming) "${LinkedDevicesManager.statusBadgeForRemote(lastMsg.status)} • " else ""
+            mid.addView(TextView(this).apply { text = "$statusPrefix${th.lastPreview}"; textSize = 12.5f; setTextColor(Color.parseColor("#CBD5E1")); isSingleLine = true })
             row.addView(mid)
             row.addView(TextView(this).apply {
                 text = if (th.lastTimestamp > 0L) tf.format(Date(th.lastTimestamp)) else ""
@@ -3795,7 +3868,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(items.toTypedArray()) { _, which ->
                 when (which) {
                     0 -> SmartDialpadSheet.show(this) { refreshCurrentTab() }
-                    1 -> DialpadSheet.showSaveContactDialog(this) { refreshCurrentTab() }
+                    1 -> SmartContactEditor.openNewContact(this) { markAllTabsDirty(); refreshCurrentTab(forceRebuild = true) }
                     2 -> showCreateGroupDialog()
                     3 -> GoogleDriveBackupManager.showBackupHubDialog(this) {
                         restoreBackupLauncher.launch(arrayOf("*/*"))

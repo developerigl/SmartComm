@@ -39,6 +39,7 @@ class InCallActivity : AppCompatActivity() {
     private lateinit var tvName: TextView
     private lateinit var tvNumber: TextView
     private lateinit var tvCallOnlineBadge: TextView
+    private lateinit var tvCallSimBadge: TextView
     private lateinit var tvStatus: TextView
     private lateinit var tvRingtoneSub: TextView
     private lateinit var tvLockWakeFooter: TextView
@@ -136,12 +137,21 @@ class InCallActivity : AppCompatActivity() {
 
         val onlineRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = UiHelpers.dp(this@InCallActivity, 4) }
         }
+        tvCallSimBadge = TextView(this).apply {
+            text = ""
+            textSize = 11f
+            setTextColor(Color.parseColor("#FEF3C7"))
+            background = UiHelpers.makeRoundedDrawable(this@InCallActivity, Color.parseColor("#1D263E"), 14, Color.parseColor(ChristmasTheme.WARM_GOLD))
+            setPadding(UiHelpers.dp(this@InCallActivity, 10), UiHelpers.dp(this@InCallActivity, 3), UiHelpers.dp(this@InCallActivity, 10), UiHelpers.dp(this@InCallActivity, 3))
+            visibility = View.INVISIBLE
+        }
+        val badgeSpacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         tvCallOnlineBadge = TextView(this).apply {
             text = "● Online"
             textSize = 11f
@@ -160,6 +170,8 @@ class InCallActivity : AppCompatActivity() {
             )
             visibility = if (MediaRelayHelper.isDataAvailable(this@InCallActivity)) View.VISIBLE else View.INVISIBLE
         }
+        onlineRow.addView(tvCallSimBadge)
+        onlineRow.addView(badgeSpacer)
         onlineRow.addView(tvCallOnlineBadge)
 
         // 1. Call Waiting Banner (shown only when a 2nd incoming call arrives)
@@ -1104,6 +1116,17 @@ class InCallActivity : AppCompatActivity() {
             tvConfParticipants.visibility = View.GONE
         }
 
+        val simLabel = try {
+            val handle = call.details?.accountHandle
+            val tm = getSystemService(Context.TELECOM_SERVICE) as? android.telecom.TelecomManager
+            if (handle != null && tm != null) tm.getPhoneAccount(handle)?.label?.toString()?.trim().orEmpty() else ""
+        } catch (_: Exception) { "" }
+        if (simLabel.isNotBlank()) {
+            tvCallSimBadge.text = "📶 $simLabel"
+            tvCallSimBadge.visibility = View.VISIBLE
+        } else {
+            tvCallSimBadge.visibility = View.INVISIBLE
+        }
         val state = SmartInCallService.getCallState(call)
         when (state) {
             Call.STATE_RINGING -> {
