@@ -96,7 +96,7 @@ object SmartDialpadSheet {
             .setTitle(displayTitle)
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> UiHelpers.placeCall(activity, number)
+                    0 -> SmartSimCallPicker.placeCallSmart(activity, number, resolved)
                     1 -> {
                         val targetName = if (resolved != number && resolved != "Unknown") resolved else guessedName.ifBlank { number }
                         activity.startActivity(Intent(activity, ChatActivity::class.java).apply {
@@ -367,7 +367,7 @@ object SmartDialpadSheet {
             setOnClickListener {
                 val num = extractDialableNumber(etNumber.text.toString()).ifBlank { etNumber.text.toString().trim() }
                 if (num.isBlank()) { Toast.makeText(activity, "Enter a phone number first", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
-                dialog.dismiss(); UiHelpers.placeCall(activity, num)
+                dialog.dismiss(); SmartSimCallPicker.placeCallSmart(activity, num)
             }
         })
         actionRow.addView(TextView(activity).apply {

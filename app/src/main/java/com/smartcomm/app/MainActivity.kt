@@ -945,7 +945,8 @@ class MainActivity : AppCompatActivity() {
                             UiHelpers.dp(this@MainActivity, 12),
                             UiHelpers.dp(this@MainActivity, 7)
                         )
-                        setOnClickListener { UiHelpers.placeCall(this@MainActivity, rec.number) }
+                        setOnClickListener { SmartSimCallPicker.placeCallSmart(this@MainActivity, rec.number, rec.name) }
+                        setOnLongClickListener { SmartSimCallPicker.placeCallSmart(this@MainActivity, rec.number, rec.name, forcePicker = true); true }
                     }
 
                     row.addView(avatar)
@@ -1138,7 +1139,8 @@ class MainActivity : AppCompatActivity() {
                 UiHelpers.dp(this@MainActivity, 12),
                 UiHelpers.dp(this@MainActivity, 7)
             )
-            setOnClickListener { UiHelpers.placeCall(this@MainActivity, entry.number) }
+            setOnClickListener { SmartSimCallPicker.placeCallSmart(this@MainActivity, entry.number, entry.name) }
+            setOnLongClickListener { SmartSimCallPicker.placeCallSmart(this@MainActivity, entry.number, entry.name, forcePicker = true); true }
         }
 
         row.addView(avatar)
@@ -3720,7 +3722,7 @@ class MainActivity : AppCompatActivity() {
             row.addView(col)
             row.addView(TextView(this).apply {
                 text = "📞"; textSize = 18f; setPadding(UiHelpers.dp(this@MainActivity, 10), 0, UiHelpers.dp(this@MainActivity, 4), 0)
-                setOnClickListener { UiHelpers.placeCall(this@MainActivity, c.number) }
+                setOnClickListener { SmartSimCallPicker.placeCallSmart(this@MainActivity, c.number, c.name) }
             })
             llCallsList.addView(row)
         }
@@ -3753,7 +3755,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, UiHelpers.dp(this@MainActivity, 38), 1f).apply { marginEnd = UiHelpers.dp(this@MainActivity, 6) }
             setOnClickListener { onClick() }
         }
-        row.addView(makeActionPill("📞 Call", "#0D3B2E", ChristmasTheme.HOLLY_EMERALD) { UiHelpers.placeCall(this, extracted) })
+        row.addView(makeActionPill("📞 Call", "#0D3B2E", ChristmasTheme.HOLLY_EMERALD) { SmartSimCallPicker.placeCallSmart(this, extracted) })
         row.addView(makeActionPill("💬 Message", "#153254", ChristmasTheme.ICE_CYAN) { openChat(extracted, if (resolved != "Unknown") resolved else extracted) })
         row.addView(makeActionPill("+ Save", "#24344A", ChristmasTheme.WARM_GOLD) {
             SmartDialpadSheet.showSaveContactDialog(this, extracted, "") { markAllTabsDirty(); refreshCurrentTab(forceRebuild = true) }

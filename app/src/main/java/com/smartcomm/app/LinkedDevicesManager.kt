@@ -697,7 +697,7 @@ object LinkedDevicesManager {
         val dlg = AlertDialog.Builder(activity)
             .setTitle("${thread.displayName} (via $remotePhoneName)")
             .setView(container)
-            .setNeutralButton("Call from This Phone") { _, _ -> UiHelpers.placeCall(activity, thread.number) }
+            .setNeutralButton("Call from This Phone") { _, _ -> SmartSimCallPicker.placeCallSmart(activity, thread.number, thread.displayName) }
             .setNegativeButton("Close", null)
             .create()
 

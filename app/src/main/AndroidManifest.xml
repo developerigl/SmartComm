@@ -39,6 +39,12 @@
         <package android:name="com.google.android.apps.docs" />
         <package android:name="com.google.android.apps.messaging" />
         <package android:name="com.miui.securitycenter" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="org.telegram.messenger.web" />
+        <package android:name="org.thunderdog.challegram" />
+        <package android:name="org.telegram.plus" />
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="mailto" />

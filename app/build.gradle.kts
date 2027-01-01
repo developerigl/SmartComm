@@ -38,8 +38,8 @@ android {
         applicationId = "com.smartcomm.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "2.7.3"
+        versionCode = 29
+        versionName = "2.7.4"
 
         val defaultRelayUrlEnc = obfuscateForBuild(System.getenv("MEDIA_RELAY_URL") ?: "")
         val defaultRelayKeyEnc = obfuscateForBuild(System.getenv("MEDIA_RELAY_KEY") ?: "")

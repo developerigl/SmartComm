@@ -63,7 +63,6 @@ object ChatBubbleEnhancer {
             override fun onActivityStarted(activity: Activity) {}
             override fun onActivityResumed(activity: Activity) {
                 attachIfChatActivity(activity)
-                attachIfCallerProfileActivity(activity)
             }
             override fun onActivityPaused(activity: Activity) { saveDraftOnChatPause(activity) }
             override fun onActivityStopped(activity: Activity) {}
@@ -441,10 +440,10 @@ object ChatBubbleEnhancer {
                 setOnClickListener { onClick() }
             }
             chipRow.addView(makeChip("📞 Call", "#0D3B2E", ChristmasTheme.HOLLY_EMERALD) {
-                if (detectedPhones.size == 1) UiHelpers.placeCall(activity, primary.number)
+                if (detectedPhones.size == 1) SmartSimCallPicker.placeCallSmart(activity, primary.number, primary.contactName)
                 else {
                     val nums = detectedPhones.map { it.number }.toTypedArray()
-                    AlertDialog.Builder(activity).setTitle("Choose Number to Call").setItems(nums) { _, idx -> UiHelpers.placeCall(activity, nums[idx]) }.show()
+                    AlertDialog.Builder(activity).setTitle("Choose Number to Call").setItems(nums) { _, idx -> SmartSimCallPicker.placeCallSmart(activity, nums[idx]) }.show()
                 }
             })
             chipRow.addView(makeChip("💬 Message", "#153254", ChristmasTheme.ICE_CYAN) {
