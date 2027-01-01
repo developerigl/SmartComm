@@ -144,7 +144,6 @@ object SmartNotifEnhancer {
                     markActionBuilder.setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    markActionBuilder.setShowsUserInterface(false)
                     markActionBuilder.setContextual(false)
                 }
                 builder.addAction(markActionBuilder.build())
@@ -169,7 +168,7 @@ object SmartNotifEnhancer {
                     )
                     val copyActionBuilder = Notification.Action.Builder(null as Icon?, "Copy $detectedOtp", otpPi)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        copyActionBuilder.setShowsUserInterface(false)
+                        copyActionBuilder.setContextual(false)
                     }
                     builder.addAction(copyActionBuilder.build())
                 }
