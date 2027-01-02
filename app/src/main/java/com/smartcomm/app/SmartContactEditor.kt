@@ -321,7 +321,7 @@ object SmartContactEditor {
             return et
         }
 
-        val etName = makeLabeledField("Full Name", "e.g. Cuthbert BME", initialName, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val etName = makeLabeledField("Full Name", "Name", initialName, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
         val etPhone1 = makeLabeledField("Primary Phone", "+255...", initialPhone, InputType.TYPE_CLASS_PHONE)
         val etPhone2 = makeLabeledField("Second Phone (Optional)", "Work or alternate line", existing?.secondaryPhone.orEmpty(), InputType.TYPE_CLASS_PHONE)
         val etEmail = makeLabeledField("Email Address (Optional)", "name@email.com", existing?.email.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)

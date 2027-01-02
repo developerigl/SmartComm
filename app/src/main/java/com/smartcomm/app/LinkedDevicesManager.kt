@@ -57,6 +57,7 @@ data class RemoteChatThread(
     val lastTimestamp: Long,
     val lastPreview: String,
     val isUnread: Boolean,
+    val unreadCount: Int = 0,
     val messages: List<RemoteChatMessage>
 )
 
@@ -91,6 +92,12 @@ object LinkedDevicesManager {
 
     @Volatile
     private var lastEventSyncMs: Long = 0L
+    @Volatile
+    private var onDemandViewingActive: Boolean = false
+    @Volatile
+    private var peerDemandWindowUntilMs: Long = 0L
+    @Volatile
+    private var lastDemandSignalSentMs: Long = 0L
 
     @Volatile
     private var cachedRemoteSnapshot: RemoteDeviceSnapshot? = null
@@ -212,25 +219,103 @@ object LinkedDevicesManager {
     }
 
     fun schedulePeriodicSync(context: Context) {
-        if (!isLinked(context)) return
+        cancelPeriodicSync(context)
+    }
+
+    fun cancelPeriodicSync(context: Context) {
         try {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val req = PeriodicWorkRequestBuilder<LinkedDeviceSyncWorker>(15, TimeUnit.MINUTES)
-                .setConstraints(constraints)
-                .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
-                req
-            )
+            WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
         } catch (_: Exception) {
+        }
+    }
+
+    fun isRemoteStandbyEnabled(context: Context): Boolean = isLiveRelayEnabled(context)
+
+    fun setRemoteStandbyEnabled(context: Context, enabled: Boolean) = setLiveRelayEnabled(context, enabled)
+
+    fun isOnDemandSessionActive(): Boolean =
+        onDemandViewingActive || (System.currentTimeMillis() < peerDemandWindowUntilMs)
+
+    fun markPeerDemandWindowActive(durationMs: Long = 60_000L) {
+        peerDemandWindowUntilMs = maxOf(peerDemandWindowUntilMs, System.currentTimeMillis() + durationMs)
+    }
+
+    fun setOnDemandViewingActive(context: Context, active: Boolean) {
+        onDemandViewingActive = active
+        val appCtx = context.applicationContext
+        if (!isLinked(appCtx)) return
+        if (active) {
+            lastDemandSignalSentMs = System.currentTimeMillis()
+            sendDemandSignalAsync(appCtx, active = true)
+        } else {
+            lastDemandSignalSentMs = 0L
+            sendDemandSignalAsync(appCtx, active = false)
+        }
+    }
+
+    fun refreshDemandLeaseIfNeeded(context: Context) {
+        if (!onDemandViewingActive) return
+        val now = System.currentTimeMillis()
+        if (now - lastDemandSignalSentMs >= 30_000L) {
+            lastDemandSignalSentMs = now
+            sendDemandSignalAsync(context.applicationContext, active = true)
+        }
+    }
+
+    private fun sendDemandSignalAsync(context: Context, active: Boolean) {
+        val appCtx = context.applicationContext
+        if (!isLinked(appCtx) || !MediaRelayHelper.isRelayConfigured(appCtx) || !MediaRelayHelper.isDataAvailable(appCtx)) return
+        syncExecutor.execute {
+            try {
+                val baseUrl = MediaRelayHelper.getRelayUrl(appCtx).trim().trimEnd('/')
+                val relayKey = getEffectiveRelayKey(appCtx)
+                val roomId = getRoomId(appCtx)
+                val secret = getPairSecret(appCtx)
+                val myDeviceId = SmartCommIdentity.getOrCreateDeviceId(appCtx)
+                val roomHash = sha256Hex("sc_room:$roomId:$secret").take(32)
+                val body = JSONObject().apply {
+                    put("roomHash", roomHash)
+                    put("requesterDeviceId", myDeviceId)
+                    put("active", active)
+                    put("ttlMs", 90_000L)
+                }
+                httpRequest("POST", "$baseUrl/api/link/demand", relayKey, myDeviceId, body.toString())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun pingPeerDemandBlocking(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        if (!isLinked(appCtx) || !MediaRelayHelper.isRelayConfigured(appCtx) || !MediaRelayHelper.isDataAvailable(appCtx)) {
+            return false
+        }
+        return try {
+            val baseUrl = MediaRelayHelper.getRelayUrl(appCtx).trim().trimEnd('/')
+            val relayKey = getEffectiveRelayKey(appCtx)
+            val roomId = getRoomId(appCtx)
+            val secret = getPairSecret(appCtx)
+            val myDeviceId = SmartCommIdentity.getOrCreateDeviceId(appCtx)
+            val roomHash = sha256Hex("sc_room:$roomId:$secret").take(32)
+            val encRoom = URLEncoder.encode(roomHash, "UTF-8")
+            val encDev = URLEncoder.encode(myDeviceId, "UTF-8")
+            val (code, resp) = httpRequest("GET", "$baseUrl/api/link/ping?roomHash=$encRoom&deviceId=$encDev", relayKey, myDeviceId, null)
+            if (code in 200..299 && resp.startsWith("{")) {
+                val obj = JSONObject(resp)
+                val active = obj.optBoolean("active", false) || obj.optBoolean("hasCmd", false)
+                if (active) markPeerDemandWindowActive(60_000L)
+                active
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
     fun triggerEventDrivenSyncIfLinked(context: Context) {
         if (!isLinked(context)) return
+        if (!isOnDemandSessionActive()) return
         val now = System.currentTimeMillis()
         if (now - lastEventSyncMs < 4_000L) return
         lastEventSyncMs = now
@@ -446,6 +531,13 @@ object LinkedDevicesManager {
                     put("id", cmdId)
                     put("cipher", cipher)
                 }
+                val demandBody = JSONObject().apply {
+                    put("roomHash", roomHash)
+                    put("requesterDeviceId", myDeviceId)
+                    put("active", true)
+                    put("ttlMs", 90_000L)
+                }
+                httpRequest("POST", "$baseUrl/api/link/demand", relayKey, myDeviceId, demandBody.toString())
                 val (code, resp) = httpRequest("POST", "$baseUrl/api/link/command", relayKey, myDeviceId, payload.toString())
                 if (code in 200..299) {
                     mainHandler.post { onResult(true, "Queued to send via ${getRemoteLabel(appCtx)}'s SIM!") }
@@ -482,12 +574,12 @@ object LinkedDevicesManager {
 
             val liveOn = isLiveRelayEnabled(activity)
             root.addView(TextView(activity).apply {
-                text = "Status: CONNECTED (E2EE AES-256-GCM)\nThis Phone: ${getLocalLabel(activity)}\n$peerInfo\nLast Sync: $lastTxt\nLive Relay (5s Instant Sync): ${if (liveOn) "ON ✓" else "OFF"}\n\nPairing Code (Enter on your other phone):\n$fullCode"
+                text = "Status: CONNECTED (E2EE AES-256-GCM)\nThis Phone: ${getLocalLabel(activity)}\n$peerInfo\nLast Sync: $lastTxt\nSync Mode: On-Demand Only (0 bytes idle)\nAway Standby (Charging / Home): ${if (liveOn) "ON ✓" else "OFF"}\n\nPairing Code (Enter on your other phone):\n$fullCode"
                 setTextColor(Color.parseColor("#E6F4FF"))
                 textSize = 13f
             })
             root.addView(TextView(activity).apply {
-                text = if (liveOn) "⚡ Live Relay Mode: ON (Tap to Pause)" else "⚡ Enable Live Relay Mode (5s Instant Sync)"
+                text = if (liveOn) "📡 Away Standby: ON (Wakes when tapped)" else "📡 Enable Away Standby (For Phone Left Charging/Home)"
                 textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(if (liveOn) "#0D3B2E" else "#1D2D4D"), 12, Color.parseColor(if (liveOn) ChristmasTheme.HOLLY_EMERALD else ChristmasTheme.WARM_GOLD))
                 val bp = UiHelpers.dp(activity, 10); setPadding(bp, bp, bp, bp)
@@ -495,9 +587,9 @@ object LinkedDevicesManager {
                 setOnClickListener {
                     val next = !isLiveRelayEnabled(activity)
                     setLiveRelayEnabled(activity, next)
-                    text = if (next) "⚡ Live Relay Mode: ON (Tap to Pause)" else "⚡ Enable Live Relay Mode (5s Instant Sync)"
+                    text = if (next) "📡 Away Standby: ON (Wakes when tapped)" else "📡 Enable Away Standby (For Phone Left Charging/Home)"
                     background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(if (next) "#0D3B2E" else "#1D2D4D"), 12, Color.parseColor(if (next) ChristmasTheme.HOLLY_EMERALD else ChristmasTheme.WARM_GOLD))
-                    Toast.makeText(activity, if (next) "Live Relay ON — remote SMS & delivery ticks sync every 5s" else "Live Relay paused", Toast.LENGTH_LONG).show()
+                    Toast.makeText(activity, if (next) "Away Standby ON — sleeps with 0 snapshot uploads until your other phone taps this device" else "Away Standby OFF — 0 background data used", Toast.LENGTH_LONG).show()
                 }
             })
             root.addView(TextView(activity).apply {
@@ -807,7 +899,9 @@ object LinkedDevicesManager {
                 put("name", th.displayName)
                 put("ts", th.lastMessage.timestamp)
                 put("prev", resolvedPrev.take(140))
-                put("unread", MessageStore.isThreadUnread(context, th))
+                val uCnt = MessageStore.getUnreadIncomingCount(context, th)
+                put("unread", uCnt > 0 || MessageStore.isThreadUnread(context, th))
+                put("uc", uCnt)
                 put("msgs", mArr)
             })
         }
@@ -855,6 +949,7 @@ object LinkedDevicesManager {
                             lastTimestamp = o.optLong("ts"),
                             lastPreview = o.optString("prev"),
                             isUnread = o.optBoolean("unread", false),
+                            unreadCount = o.optInt("uc", if (o.optBoolean("unread", false)) 1 else 0),
                             messages = msgs
                         )
                     )
@@ -955,6 +1050,7 @@ class LinkedDeviceSyncWorker(appContext: Context, params: WorkerParameters) :
     CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         if (!LinkedDevicesManager.isLinked(applicationContext)) return Result.success()
+        if (!LinkedDevicesManager.isOnDemandSessionActive()) return Result.success()
         LinkedDevicesManager.performFullSyncBlocking(applicationContext)
         return Result.success()
     }

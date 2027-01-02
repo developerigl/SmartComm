@@ -603,20 +603,34 @@ object MessageStore {
         return thread.lastMessage.isIncoming && thread.lastMessage.timestamp > lastRead
     }
 
+    fun getUnreadIncomingMessages(context: Context, number: String): List<ChatMessage> {
+        val key = ContactAndCallStore.normalizeNumber(number)
+        if (key.isBlank()) return emptyList()
+        val prefs = context.getSharedPreferences(PREFS_THREAD_META, Context.MODE_PRIVATE)
+        val lastRead = prefs.getLong("read_at_$key", 0L)
+        val threadMsgs = getMessages(context)
+            .filter { ContactAndCallStore.normalizeNumber(it.sender) == key }
+            .sortedBy { it.timestamp }
+        if (threadMsgs.isEmpty()) return emptyList()
+
+        if (lastRead > 0L) {
+            return threadMsgs.filter { it.isIncoming && it.timestamp > lastRead }
+        }
+        val latest = threadMsgs.last()
+        if (!latest.isIncoming) return emptyList()
+        if (System.currentTimeMillis() - latest.timestamp >= 24L * 60L * 60L * 1000L) {
+            return if (prefs.getBoolean("force_unread_$key", false)) listOf(latest) else emptyList()
+        }
+        val lastOutgoingTs = threadMsgs.lastOrNull { !it.isIncoming }?.timestamp ?: 0L
+        val cutoff = maxOf(lastOutgoingTs, System.currentTimeMillis() - 24L * 60L * 60L * 1000L)
+        return threadMsgs.filter { it.isIncoming && it.timestamp > cutoff }
+    }
+
     fun getUnreadIncomingCount(context: Context, thread: ContactThread): Int {
         val key = thread.normalizedKey
         val prefs = context.getSharedPreferences(PREFS_THREAD_META, Context.MODE_PRIVATE)
         val forceUnread = prefs.getBoolean("force_unread_$key", false)
-        val lastRead = prefs.getLong("read_at_$key", 0L)
-        val newIncoming = if (lastRead > 0L) {
-            getMessages(context).count {
-                it.isIncoming &&
-                    ContactAndCallStore.normalizeNumber(it.sender) == key &&
-                    it.timestamp > lastRead
-            }
-        } else {
-            if (isThreadUnread(context, thread)) 1 else 0
-        }
+        val newIncoming = getUnreadIncomingMessages(context, thread.displayNumber).size
         return when {
             newIncoming > 0 -> newIncoming
             forceUnread -> 1
@@ -1237,7 +1251,7 @@ data class CachedUpdateBanner(
 )
 
 object ForceUpdater {
-    const val CURRENT_VERSION = "2.7.5"
+    const val CURRENT_VERSION = "2.7.6"
     private const val RELEASES_API = "https://api.github.com/repos/developerigl/SmartComm/releases/latest"
 
     private const val PREFS_UPDATE = "smartcomm_update_banner_prefs"

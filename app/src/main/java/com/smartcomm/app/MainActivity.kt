@@ -106,13 +106,14 @@ class MainActivity : AppCompatActivity() {
     private val remotePollRunnable = object : Runnable {
         override fun run() {
             if (!isFinishing && !isDestroyed && viewingRemoteProfile && LinkedDevicesManager.isLinked(this@MainActivity)) {
+                LinkedDevicesManager.refreshDemandLeaseIfNeeded(this@MainActivity)
                 LinkedDevicesManager.triggerBackgroundSyncNow(this@MainActivity) { ok, _ ->
                     if (ok && viewingRemoteProfile && !isFinishing && !isDestroyed) {
                         updateProfileSwitcherUi()
                         refreshCurrentTab(forceRebuild = true)
                     }
                 }
-                mainHandler.postDelayed(this, 8_000L)
+                mainHandler.postDelayed(this, 5_000L)
             }
         }
     }
@@ -423,15 +424,10 @@ class MainActivity : AppCompatActivity() {
             }
             updateSearchBackState()
             updateProfileSwitcherUi()
-            if (LinkedDevicesManager.isLinked(this)) {
-                LinkedDevicesManager.triggerBackgroundSyncNow(this) { ok, _ ->
-                    if (ok && !isFinishing && !isDestroyed) {
-                        updateProfileSwitcherUi()
-                        if (viewingRemoteProfile || activeTab == ActiveTab.SECURITY) {
-                            refreshCurrentTab(forceRebuild = true)
-                        }
-                    }
-                }
+            if (viewingRemoteProfile && LinkedDevicesManager.isLinked(this)) {
+                LinkedDevicesManager.setOnDemandViewingActive(this, true)
+                mainHandler.removeCallbacks(remotePollRunnable)
+                mainHandler.post(remotePollRunnable)
             }
             refreshCurrentTab(forceRebuild = true)
             prewarmAdjacentTabInBackground()
@@ -446,6 +442,9 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         mainHandler.removeCallbacks(remotePollRunnable)
+        if (viewingRemoteProfile) {
+            LinkedDevicesManager.setOnDemandViewingActive(this, false)
+        }
         try {
             unregisterReceiver(newMessageReceiver)
         } catch (_: Exception) {
@@ -1472,17 +1471,14 @@ class MainActivity : AppCompatActivity() {
                     val isUnread = model.isUnread
                     val isSnoozed = model.snoozeUntilMs > 0L
 
-                    val cardBg = if (isUnread) Color.parseColor(ChristmasTheme.CARD_DARK_UNREAD) else Color.parseColor(ChristmasTheme.CARD_DARK)
-                    val cardStroke = when {
-                        isUnread -> Color.parseColor(ChristmasTheme.ICE_CYAN)
-                        isSnoozed -> Color.parseColor("#D97706")
-                        else -> Color.parseColor(ChristmasTheme.CARD_STROKE)
-                    }
+                    val cardBg = Color.parseColor(ChristmasTheme.CARD_DARK)
+                    val cardStroke = if (isSnoozed) Color.parseColor("#D97706") else Color.parseColor(ChristmasTheme.CARD_STROKE)
+                    val isSnowTheme = SmartThemeEngine.getAppTheme(this) == SmartThemeEngine.APP_CHRISTMAS
 
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = SnowCapCardDrawable(this@MainActivity, cardBg, cardStroke, cornerDp = 16f, showSnowCap = true)
+                        background = SnowCapCardDrawable(this@MainActivity, cardBg, cardStroke, cornerDp = 16f, showSnowCap = isSnowTheme)
                         val pad = UiHelpers.dp(this@MainActivity, 12)
                         setPadding(pad, pad, pad, pad)
                         layoutParams = LinearLayout.LayoutParams(
@@ -1589,28 +1585,29 @@ class MainActivity : AppCompatActivity() {
                     bottomLine.addView(tvPreview)
 
                     if (isUnread) {
+                        val displayCount = model.unreadCount.coerceAtLeast(1)
+                        val badgeStr = displayCount.toString()
+                        val minSizePx = UiHelpers.dp(this@MainActivity, 21)
+                        val hPad = if (badgeStr.length == 1) 0 else UiHelpers.dp(this@MainActivity, 6)
                         val unreadBadge = TextView(this).apply {
-                            text = if (model.unreadCount > 1) "${model.unreadCount}" else "NEW"
-                            setTextColor(Color.WHITE)
-                            textSize = 10f
+                            text = badgeStr
+                            setTextColor(Color.parseColor("#0B1320"))
+                            textSize = 11f
                             setTypeface(null, Typeface.BOLD)
                             gravity = Gravity.CENTER
+                            minWidth = minSizePx
+                            minHeight = minSizePx
                             background = UiHelpers.makeRoundedDrawable(
                                 this@MainActivity,
-                                Color.parseColor("#1D6BFF"),
-                                12
+                                Color.parseColor("#7DD3FC"),
+                                14
                             )
-                            setPadding(
-                                UiHelpers.dp(this@MainActivity, 7),
-                                UiHelpers.dp(this@MainActivity, 2),
-                                UiHelpers.dp(this@MainActivity, 7),
-                                UiHelpers.dp(this@MainActivity, 2)
-                            )
+                            setPadding(hPad, 0, hPad, 0)
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
+                                minSizePx
                             ).apply {
-                                marginStart = UiHelpers.dp(this@MainActivity, 8)
+                                marginStart = UiHelpers.dp(this@MainActivity, 10)
                             }
                         }
                         bottomLine.addView(unreadBadge)
@@ -2851,6 +2848,7 @@ class MainActivity : AppCompatActivity() {
                 if (viewingRemoteProfile) {
                     viewingRemoteProfile = false
                     mainHandler.removeCallbacks(remotePollRunnable)
+                    LinkedDevicesManager.setOnDemandViewingActive(this@MainActivity, false)
                     updateProfileSwitcherUi()
                     refreshCurrentTab(forceRebuild = true)
                 }
@@ -2869,6 +2867,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 if (!viewingRemoteProfile) {
                     viewingRemoteProfile = true
+                    LinkedDevicesManager.setOnDemandViewingActive(this@MainActivity, true)
                     updateProfileSwitcherUi()
                     refreshCurrentTab(forceRebuild = true)
                     mainHandler.removeCallbacks(remotePollRunnable)
@@ -2886,7 +2885,9 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 30), UiHelpers.dp(this@MainActivity, 27))
             setOnClickListener {
                 Toast.makeText(this@MainActivity, "Syncing linked phone...", Toast.LENGTH_SHORT).show()
+                LinkedDevicesManager.setOnDemandViewingActive(this@MainActivity, true)
                 LinkedDevicesManager.triggerBackgroundSyncNow(this@MainActivity, force = true) { _, msg ->
+                    if (!viewingRemoteProfile) LinkedDevicesManager.setOnDemandViewingActive(this@MainActivity, false)
                     Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                     updateProfileSwitcherUi()
                     refreshCurrentTab(forceRebuild = true)
@@ -3574,7 +3575,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         if (snap == null || snap.threads.isEmpty()) {
-            addEmptyMessage("No synced conversations from $remoteName yet.\nTap ↻ above or ensure SmartComm v2.7.0 is linked on both phones.", llMessagesList)
+            addEmptyMessage("No synced conversations from $remoteName yet.\nTap ↻ above or enable Away Standby on your other phone if it is charging or at home.", llMessagesList)
             return
         }
 
@@ -3587,16 +3588,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         val tf = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+        val isSnowTheme = SmartThemeEngine.getAppTheme(this) == SmartThemeEngine.APP_CHRISTMAS
         for (th in filtered) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = SnowCapCardDrawable(
                     this@MainActivity,
-                    fillColor = Color.parseColor(if (th.isUnread) ChristmasTheme.CARD_DARK_UNREAD else ChristmasTheme.CARD_DARK),
-                    strokeColor = Color.parseColor(if (th.isUnread) ChristmasTheme.WARM_GOLD else ChristmasTheme.CARD_STROKE),
+                    fillColor = Color.parseColor(ChristmasTheme.CARD_DARK),
+                    strokeColor = Color.parseColor(ChristmasTheme.CARD_STROKE),
                     cornerDp = 16f,
-                    showSnowCap = true
+                    showSnowCap = isSnowTheme
                 )
                 val p = UiHelpers.dp(this@MainActivity, 12); setPadding(p, p, p, p)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -3606,22 +3608,55 @@ class MainActivity : AppCompatActivity() {
             }
             row.addView(TextView(this).apply {
                 text = UiHelpers.initialFor(th.displayName); textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-                background = BlossomRingDrawable(this@MainActivity, UiHelpers.avatarColorFor(th.displayName), ringWidthDp = 2.4f, showBlossomBadge = false, ringAccentColor = Color.parseColor(ChristmasTheme.WARM_GOLD))
+                background = UiHelpers.makeCircleDrawable(UiHelpers.avatarColorFor(th.displayName))
                 layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 44), UiHelpers.dp(this@MainActivity, 44))
             })
             val mid = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = UiHelpers.dp(this@MainActivity, 12) }
             }
-            mid.addView(TextView(this).apply { text = th.displayName; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); isSingleLine = true })
+            val topLine = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            topLine.addView(TextView(this).apply {
+                text = th.displayName; textSize = 15f; setTextColor(Color.WHITE); isSingleLine = true
+                setTypeface(null, if (th.isUnread) Typeface.BOLD else Typeface.NORMAL)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            topLine.addView(TextView(this).apply {
+                text = if (th.lastTimestamp > 0L) tf.format(Date(th.lastTimestamp)) else ""
+                textSize = 11f
+                setTextColor(if (th.isUnread) Color.parseColor("#7DD3FC") else Color.parseColor("#94A3B8"))
+                setTypeface(null, if (th.isUnread) Typeface.BOLD else Typeface.NORMAL)
+            })
+
+            val botLine = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = UiHelpers.dp(this@MainActivity, 4)
+                }
+            }
             val lastMsg = th.messages.maxByOrNull { it.timestamp }
             val statusPrefix = if (lastMsg != null && !lastMsg.isIncoming) "${LinkedDevicesManager.statusBadgeForRemote(lastMsg.status)} • " else ""
-            mid.addView(TextView(this).apply { text = "$statusPrefix${th.lastPreview}"; textSize = 12.5f; setTextColor(Color.parseColor("#CBD5E1")); isSingleLine = true })
-            row.addView(mid)
-            row.addView(TextView(this).apply {
-                text = if (th.lastTimestamp > 0L) tf.format(Date(th.lastTimestamp)) else ""
-                textSize = 11f; setTextColor(Color.parseColor("#94A3B8"))
+            botLine.addView(TextView(this).apply {
+                text = "$statusPrefix${th.lastPreview}"; textSize = 12.5f; isSingleLine = true
+                setTextColor(if (th.isUnread) Color.WHITE else Color.parseColor("#9AA4B2"))
+                setTypeface(null, if (th.isUnread) Typeface.BOLD else Typeface.NORMAL)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
+            if (th.isUnread) {
+                val uCnt = th.unreadCount.coerceAtLeast(1).toString()
+                val minSz = UiHelpers.dp(this@MainActivity, 21)
+                val hPad = if (uCnt.length == 1) 0 else UiHelpers.dp(this@MainActivity, 6)
+                botLine.addView(TextView(this).apply {
+                    text = uCnt; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#0B1320"))
+                    gravity = Gravity.CENTER; minWidth = minSz; minHeight = minSz
+                    background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor("#7DD3FC"), 14)
+                    setPadding(hPad, 0, hPad, 0)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, minSz).apply { marginStart = UiHelpers.dp(this@MainActivity, 10) }
+                })
+            }
+            mid.addView(topLine)
+            mid.addView(botLine)
+            row.addView(mid)
             llMessagesList.addView(row)
         }
     }
