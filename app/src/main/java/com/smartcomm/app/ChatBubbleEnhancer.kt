@@ -162,6 +162,14 @@ object ChatBubbleEnhancer {
     fun attachIfChatActivity(activity: Activity) {
         if (activity.javaClass.simpleName != "ChatActivity") return
         val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
+        val number = activity.intent?.getStringExtra(ChatActivity.EXTRA_NUMBER).orEmpty().trim()
+        val contactName = activity.intent?.getStringExtra(ChatActivity.EXTRA_NAME).orEmpty().ifBlank { number }
+
+        if (number.isNotBlank()) {
+            SmartThemeEngine.applyChatThemeToActivity(activity, number)
+            injectChatThemeButton(activity, contentRoot, number, contactName)
+        }
+
         if (!installedRoots.add(contentRoot)) {
             contentRoot.post { scanChatTree(activity, contentRoot) }
             return
@@ -170,6 +178,37 @@ object ChatBubbleEnhancer {
             if (!activity.isFinishing && !activity.isDestroyed) scanChatTree(activity, contentRoot)
         }
         contentRoot.post { scanChatTree(activity, contentRoot) }
+    }
+
+    private fun injectChatThemeButton(activity: Activity, contentRoot: ViewGroup, number: String, contactName: String) {
+        if (contentRoot.findViewWithTag<View>("sc_chat_theme_fab") != null) return
+        val btn = TextView(activity).apply {
+            tag = "sc_chat_theme_fab"
+            text = "🎨"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(Color.argb(210, 20, 34, 56))
+                setStroke(UiHelpers.dp(activity, 1), Color.parseColor("#38BDF8"))
+            }
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                UiHelpers.dp(activity, 38),
+                UiHelpers.dp(activity, 38),
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = UiHelpers.dp(activity, 64)
+                marginEnd = UiHelpers.dp(activity, 12)
+            }
+            setOnClickListener {
+                SmartThemeEngine.showChatThemePickerDialog(activity, number, contactName) {
+                    SmartThemeEngine.applyChatThemeToActivity(activity, number)
+                }
+            }
+        }
+        if (contentRoot is android.widget.FrameLayout) {
+            contentRoot.addView(btn)
+        }
     }
 
     private fun saveDraftOnChatPause(activity: Activity) {

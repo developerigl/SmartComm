@@ -102,6 +102,19 @@ object LinkedDevicesManager {
         return room.isNotBlank() && secret.isNotBlank()
     }
 
+    fun getCustomRelayKeyOverride(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("custom_relay_key", "").orEmpty().trim()
+
+    fun setCustomRelayKeyOverride(context: Context, key: String) {
+        val clean = key.trim()
+        val ed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (clean.isBlank()) ed.remove("custom_relay_key") else ed.putString("custom_relay_key", clean)
+        ed.apply()
+    }
+
+    fun getEffectiveRelayKey(context: Context): String =
+        getCustomRelayKeyOverride(context).ifBlank { MediaRelayHelper.getRelayKey(context).trim() }
+
     fun isLiveRelayEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("live_relay_enabled", false)
 
@@ -247,46 +260,77 @@ object LinkedDevicesManager {
         if (!MediaRelayHelper.isDataAvailable(appCtx)) return Pair(false, "Offline")
 
         val baseUrl = MediaRelayHelper.getRelayUrl(appCtx).trim().trimEnd('/')
-        val relayKey = MediaRelayHelper.getRelayKey(appCtx).trim()
+        val relayKey = getEffectiveRelayKey(appCtx)
         val roomId = getRoomId(appCtx)
         val secret = getPairSecret(appCtx)
         val myDeviceId = SmartCommIdentity.getOrCreateDeviceId(appCtx)
         val roomHash = sha256Hex("sc_room:$roomId:$secret").take(32)
 
         try {
-            // 1. Upload this phone's encrypted snapshot (latest 50 threads + 60 call logs)
+            val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val mySnapJson = buildLocalSnapshotJson(appCtx, myDeviceId)
-            val encSnap = encryptWithPairKey(mySnapJson, secret) ?: return Pair(false, "Encryption failed")
-            val putBody = JSONObject().apply {
-                put("roomHash", roomHash)
-                put("deviceId", myDeviceId)
-                put("deviceLabel", getLocalLabel(appCtx))
-                put("cipher", encSnap)
-                put("updatedAt", System.currentTimeMillis())
-            }
-            val (upCode, upResp) = httpRequest("POST", "$baseUrl/api/link/snapshot", relayKey, myDeviceId, putBody.toString())
-            if (upCode == 404) {
-                return Pair(false, "Deploy Cloudflare Worker v2.4 to activate Dual Profiles (/api/link/*)")
-            }
-            if (upCode !in 200..299) {
-                return Pair(false, "Snapshot upload HTTP $upCode (${upResp.take(60)})")
+            val mySnapHash = sha256Hex(mySnapJson).take(24)
+            val lastUploadedHash = prefs.getString("last_uploaded_hash", "").orEmpty()
+            val lastUploadedAt = prefs.getLong("last_uploaded_at", 0L)
+            val mustUpload = (mySnapHash != lastUploadedHash) || (System.currentTimeMillis() - lastUploadedAt > 12L * 60_000L)
+
+            if (mustUpload) {
+                val encSnap = encryptWithPairKey(mySnapJson, secret) ?: return Pair(false, "Encryption failed")
+                val putBody = JSONObject().apply {
+                    put("roomHash", roomHash)
+                    put("deviceId", myDeviceId)
+                    put("deviceLabel", getLocalLabel(appCtx))
+                    put("hash", mySnapHash)
+                    put("cipher", encSnap)
+                    put("updatedAt", System.currentTimeMillis())
+                }
+                val (upCode, upResp) = httpRequest("POST", "$baseUrl/api/link/snapshot", relayKey, myDeviceId, putBody.toString())
+                if (upCode == 404) {
+                    return Pair(false, "Deploy Cloudflare Worker v2.7.5 to activate Dual Profiles (/api/link/*)")
+                }
+                if (upCode == 401) {
+                    return Pair(false, "Sync key mismatch (HTTP 401). Open Linked Devices -> Fix Sync Key")
+                }
+                if (upCode !in 200..299) {
+                    return Pair(false, "Snapshot upload HTTP $upCode (${upResp.take(60)})")
+                }
+                prefs.edit()
+                    .putString("last_uploaded_hash", mySnapHash)
+                    .putLong("last_uploaded_at", System.currentTimeMillis())
+                    .apply()
             }
 
-            // 2. Fetch the remote paired phone's encrypted snapshot
             val encodedRoom = URLEncoder.encode(roomHash, "UTF-8")
             val encodedDev = URLEncoder.encode(myDeviceId, "UTF-8")
+            val knownPeerHash = URLEncoder.encode(prefs.getString("remote_snap_hash", "").orEmpty(), "UTF-8")
+            val knownPeerTs = prefs.getLong("remote_snap_server_ts", 0L)
             val (getCode, getResp) = httpRequest(
                 "GET",
-                "$baseUrl/api/link/snapshot?roomHash=$encodedRoom&excludeDeviceId=$encodedDev",
+                "$baseUrl/api/link/snapshot?roomHash=$encodedRoom&excludeDeviceId=$encodedDev&knownHash=$knownPeerHash&knownUpdatedAt=$knownPeerTs",
                 relayKey,
                 myDeviceId,
                 null
             )
+            if (getCode == 401) {
+                return Pair(false, "Sync key mismatch (HTTP 401). Open Linked Devices -> Fix Sync Key")
+            }
             var foundPeer = false
             if (getCode in 200..299 && getResp.startsWith("{")) {
                 val obj = JSONObject(getResp)
+                if (obj.optBoolean("unchanged", false) && obj.optBoolean("found", false)) {
+                    foundPeer = true
+                    prefs.edit().putLong("last_sync_ms", System.currentTimeMillis()).apply()
+                }
                 val cipher = obj.optString("cipher", "")
                 if (cipher.isNotBlank()) {
+                    val srvHash = obj.optString("hash", "")
+                    val srvTs = obj.optLong("updatedAt", 0L)
+                    if (srvHash.isNotBlank() || srvTs > 0L) {
+                        prefs.edit()
+                            .putString("remote_snap_hash", srvHash)
+                            .putLong("remote_snap_server_ts", srvTs)
+                            .apply()
+                    }
                     val plain = decryptWithPairKey(cipher, secret)
                     if (!plain.isNullOrBlank()) {
                         val parsed = parseSnapshotJson(plain)
@@ -383,7 +427,7 @@ object LinkedDevicesManager {
         val myDeviceId = SmartCommIdentity.getOrCreateDeviceId(appCtx)
         val roomHash = sha256Hex("sc_room:$roomId:$secret").take(32)
         val baseUrl = MediaRelayHelper.getRelayUrl(appCtx).trim().trimEnd('/')
-        val relayKey = MediaRelayHelper.getRelayKey(appCtx).trim()
+        val relayKey = getEffectiveRelayKey(appCtx)
 
         syncExecutor.execute {
             try {
@@ -463,6 +507,35 @@ object LinkedDevicesManager {
                 val bp = UiHelpers.dp(activity, 9); setPadding(bp, bp, bp, bp)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = UiHelpers.dp(activity, 8) }
                 setOnClickListener { UniversalOemHelper.openBackgroundReliabilityDialog(activity) }
+            })
+            root.addView(TextView(activity).apply {
+                val hasCustom = getCustomRelayKeyOverride(activity).isNotBlank()
+                text = if (hasCustom) "🔑 Sync Relay Key: Custom Set ✓ (Tap to Edit)" else "🔑 Fix Sync Auth / Relay Key (If HTTP 401)"
+                textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#FDE68A")); gravity = Gravity.CENTER
+                background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#241F12"), 12, Color.parseColor("#F59E0B"))
+                val bp = UiHelpers.dp(activity, 9); setPadding(bp, bp, bp, bp)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = UiHelpers.dp(activity, 8) }
+                setOnClickListener {
+                    val etKey = EditText(activity).apply {
+                        hint = "Paste Cloudflare API_KEY (leave blank to use built-in key)"
+                        setText(getCustomRelayKeyOverride(activity))
+                        setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#94A3B8"))
+                    }
+                    AlertDialog.Builder(activity)
+                        .setTitle("Sync Relay API Key")
+                        .setMessage("Paste the exact API_KEY secret saved in your Cloudflare smartcomm-relay Worker to fix HTTP 401 immediately.")
+                        .setView(etKey)
+                        .setPositiveButton("Save & Sync") { _, _ ->
+                            setCustomRelayKeyOverride(activity, etKey.text.toString())
+                            activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("last_uploaded_hash").apply()
+                            triggerBackgroundSyncNow(activity, force = true) { _, status ->
+                                Toast.makeText(activity, status, Toast.LENGTH_LONG).show()
+                                onChanged()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
             })
 
             AlertDialog.Builder(activity)

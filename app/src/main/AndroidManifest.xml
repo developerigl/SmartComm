@@ -144,6 +144,11 @@
             android:name=".StatusViewerActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".ThemePhotoPickerActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".SmartInCallService"
             android:exported="true"

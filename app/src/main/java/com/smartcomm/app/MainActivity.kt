@@ -291,7 +291,7 @@ class MainActivity : AppCompatActivity() {
         ChatBubbleEnhancer.installGlobally(application)
         LinkedDevicesManager.schedulePeriodicSync(this)
         LinkedDevicesManager.ensureLiveRelayIfEnabled(this)
-        snowfallView = ChristmasTheme.attachGentleSnowfall(this)
+        SmartThemeEngine.applyAppThemeToActivity(this)
 
         searchBackCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
@@ -334,7 +334,7 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        btnQuickAction.setOnClickListener { showQuickActionMenu() }
+        btnQuickAction.setOnClickListener { PassScanQrSheet.show(this) }
         btnDialpadFab.setOnClickListener {
             SmartDialpadSheet.show(this) { refreshCurrentTab() }
         }
@@ -392,6 +392,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        SmartThemeEngine.applyAppThemeToActivity(this)
         SecurityVault.applyScreenProtection(this)
         val ringingCall = SmartInCallService.getPrimaryCall()
         if (ringingCall != null && SmartInCallService.getCallState(ringingCall) == Call.STATE_RINGING) {
@@ -2058,19 +2059,70 @@ class MainActivity : AppCompatActivity() {
 
         val linkedGmail = ContactAndCallStore.getLinkedGmail(this)
         val lockEnabled = SecurityVault.isAppLockEnabled(this)
+        val dualOn = LinkedDevicesManager.isLinked(this)
+        val currentThemeName = SmartThemeEngine.getAppThemeTitle(this)
 
-        // 1. Security App Lock
+        val heroCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor("#112136"), 18, Color.parseColor("#1E3A5F"))
+            val p = UiHelpers.dp(this@MainActivity, 16)
+            setPadding(p, p, p, p)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiHelpers.dp(this@MainActivity, 14)
+            }
+        }
+        heroCard.addView(TextView(this).apply { text = "🛡️"; textSize = 28f; gravity = Gravity.CENTER })
+        heroCard.addView(TextView(this).apply {
+            text = "Your Connection is Safe & Private"
+            textSize = 16.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            setPadding(0, UiHelpers.dp(this@MainActivity, 6), 0, UiHelpers.dp(this@MainActivity, 3))
+        })
+        heroCard.addView(TextView(this).apply {
+            text = if (dualOn) "Private encrypted sync active with ${LinkedDevicesManager.getRemoteLabel(this@MainActivity)} • Messages stay on your devices"
+            else "All calls and messages remain private on your phone"
+            textSize = 12f; setTextColor(Color.parseColor("#94A3B8")); gravity = Gravity.CENTER
+        })
+        llSecurityList.addView(heroCard)
+
+        fun addSectionLabel(title: String) {
+            llSecurityList.addView(TextView(this).apply {
+                text = title; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#7DD3FC"))
+                setPadding(UiHelpers.dp(this@MainActivity, 4), UiHelpers.dp(this@MainActivity, 6), 0, UiHelpers.dp(this@MainActivity, 6))
+            })
+        }
+
+        addSectionLabel("APPEARANCE & THEMES")
+        llSecurityList.addView(
+            createDarkButton("🎨 App Theme: $currentThemeName", "#16263D") {
+                SmartThemeEngine.showAppThemePickerDialog(this) { renderSecurityTab(forceRebuild = true) }
+            }
+        )
+
+        addSectionLabel("DEVICES & ACCOUNTS")
+        val dualLabel = if (dualOn) "🔗 Linked Devices: Connected (${LinkedDevicesManager.getRemoteLabel(this)})" else "🔗 Link a Second Phone (Dual Profiles)"
+        llSecurityList.addView(
+            createDarkButton(dualLabel, if (dualOn) "#153243" else "#1E2530") {
+                LinkedDevicesManager.showLinkedDevicesHubDialog(this) {
+                    updateProfileSwitcherUi(); renderSecurityTab(forceRebuild = true); refreshCurrentTab(forceRebuild = true)
+                }
+            }
+        )
         llSecurityList.addView(
             createDarkButton(
-                "Biometric / PIN App Lock: ${if (lockEnabled) "ON" else "OFF"}",
-                if (lockEnabled) "#1B5E20" else "#1E2530"
+                if (linkedGmail.isNotBlank()) "📧 Contacts Account: $linkedGmail" else "📧 Link Google Account for Contacts",
+                if (linkedGmail.isNotBlank()) "#12382B" else "#1D4ED8"
+            ) { launchGmailAccountPicker() }
+        )
+
+        addSectionLabel("PRIVACY & CALL PREFERENCES")
+        llSecurityList.addView(
+            createDarkButton(
+                "🔒 App Lock (PIN / Fingerprint): ${if (lockEnabled) "ON" else "OFF"}",
+                if (lockEnabled) "#144535" else "#1E2530"
             ) {
                 if (!lockEnabled && !SecurityVault.canUseStrongAuth(this)) {
-                    Toast.makeText(
-                        this,
-                        "Set a phone PIN, pattern, password, or fingerprint in Android Settings first",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this, "Set a phone PIN or fingerprint in Android Settings first", Toast.LENGTH_LONG).show()
                     return@createDarkButton
                 }
                 SecurityVault.setAppLockEnabled(this, !lockEnabled)
@@ -2078,214 +2130,68 @@ class MainActivity : AppCompatActivity() {
                 renderSecurityTab()
             }
         )
-
         if (lockEnabled) {
             llSecurityList.addView(
                 createDarkButton("Lock SmartComm Now", "#5C1D24") {
                     SecurityVault.lockNow()
-                    SecurityVault.enforceLockIfNeeded(this, findViewById(android.R.id.content)) {
-                        renderSecurityTab()
-                    }
+                    SecurityVault.enforceLockIfNeeded(this, findViewById(android.R.id.content)) { renderSecurityTab() }
                 }
             )
         }
 
-        // 2. Anti-Screenshot & Spy Block
         val screenProtected = SecurityVault.isAntiScreenshotEnabled(this)
         llSecurityList.addView(
             createDarkButton(
-                "Anti-Screenshot & Spy Block: ${if (screenProtected) "ON" else "OFF"}",
-                if (screenProtected) "#1B5E20" else "#1E2530"
+                "🛡 Screen Privacy (Block Screenshots): ${if (screenProtected) "ON" else "OFF"}",
+                if (screenProtected) "#144535" else "#1E2530"
             ) {
                 SecurityVault.setAntiScreenshotEnabled(this, !screenProtected)
                 SecurityVault.applyScreenProtection(this)
-                Toast.makeText(this, "Screenshot block ${if (!screenProtected) "enabled" else "disabled"}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Screen Privacy ${if (!screenProtected) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                 renderSecurityTab()
             }
         )
 
-        // 3. Gmail Sync
-        llSecurityList.addView(
-            createDarkButton(
-                if (linkedGmail.isNotBlank()) "Gmail Sync: $linkedGmail (Tap to Change)"
-                else "Link Gmail for Contacts Sync",
-                if (linkedGmail.isNotBlank()) "#0F9D58" else "#1D6BFF"
-            ) {
-                launchGmailAccountPicker()
-            }
-        )
-
-                // 3b. Floating Caller ID Banner
         val overlayPerm = CallerIdOverlayHelper.canDrawOverlay(this)
         val callerBannerOn = CallerIdOverlayHelper.isEnabled(this) && overlayPerm
         llSecurityList.addView(
             createDarkButton(
-                "Floating Caller ID Banner: ${if (callerBannerOn) "ON" else "OFF"}",
-                if (callerBannerOn) "#1B5E20" else "#1E2530"
+                "📞 Caller ID Banner: ${if (callerBannerOn) "ON" else "OFF"}",
+                if (callerBannerOn) "#144535" else "#1E2530"
             ) {
                 if (!CallerIdOverlayHelper.canDrawOverlay(this)) {
                     CallerIdOverlayHelper.setEnabled(this, true)
                     try {
-                        val i = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(i)
-                        Toast.makeText(
-                            this,
-                            "Allow 'Display over other apps' for SmartComm to show Floating Caller ID",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                        Toast.makeText(this, "Allow 'Display over other apps' for SmartComm", Toast.LENGTH_LONG).show()
                     } catch (_: Exception) {
                         Toast.makeText(this, "Enable 'Display over other apps' in Android Settings", Toast.LENGTH_LONG).show()
                     }
                 } else {
                     val next = !CallerIdOverlayHelper.isEnabled(this)
                     CallerIdOverlayHelper.setEnabled(this, next)
-                    Toast.makeText(
-                        this,
-                        "Floating Caller ID Banner ${if (next) "enabled" else "disabled"}",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    Toast.makeText(this, "Caller ID Banner ${if (next) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
                     renderSecurityTab()
                 }
             }
         )
 
-        // 4. Pop-up Notifications & Bubbles
-        llSecurityList.addView(
-            createDarkButton("Notification Pop-ups & Floating Bubbles", "#1E2530") {
-                openNotificationSettings()
-            }
-        )
+        llSecurityList.addView(createDarkButton("🔔 Notification & Bubble Settings", "#1E2530") { openNotificationSettings() })
 
-        // 5. Default SMS Line
         val activeSims = SimManager.getActiveSims(this)
-        val smsSimLabel = if (activeSims.isEmpty()) {
-            "Default SMS Line: System Default"
-        } else {
+        val smsSimLabel = if (activeSims.isEmpty()) "📶 Default SMS Line: System Default"
+        else {
             val currentSmsSim = SimManager.getSelectedSmsSim(this)
             val lineCount = if (activeSims.size == 1) "1 line" else "${activeSims.size} lines"
-            "Default SMS Line: ${currentSmsSim?.fullLabel ?: "SIM 1"} ($lineCount)"
+            "📶 Default SMS Line: ${currentSmsSim?.fullLabel ?: "SIM 1"} ($lineCount)"
         }
         llSecurityList.addView(
             createDarkButton(smsSimLabel, "#1E2530") {
-                if (activeSims.isEmpty()) {
-                    Toast.makeText(this, "No active SIM / eSIM lines detected", Toast.LENGTH_SHORT).show()
-                } else {
-                    SimManager.showSmsSimPickerDialog(this) { renderSecurityTab() }
-                }
+                if (activeSims.isEmpty()) Toast.makeText(this, "No active SIM / eSIM lines detected", Toast.LENGTH_SHORT).show()
+                else SimManager.showSmsSimPickerDialog(this) { renderSecurityTab() }
             }
         )
 
-        // 5a. Privileged Silent Auto Call Recording & 11:00 PM Daily Review (Privileged Accounts Only)
-        if (SmartCommIdentity.isPrivilegedOrExcludedAccount(this)) {
-            val recOn = PrivilegedCallRecorder.isAutoRecordEnabled(this) &&
-                PrivilegedCallRecorder.hasMicPermission(this)
-            llSecurityList.addView(
-                createDarkButton(
-                    "Silent Auto Call Recording: ${if (recOn) "ON (11 PM Review)" else "OFF — Tap to Enable"}",
-                    if (recOn) "#1B5E20" else "#1E2530"
-                ) {
-                    if (!PrivilegedCallRecorder.hasMicPermission(this)) {
-                        callRecMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    } else {
-                        val next = !PrivilegedCallRecorder.isAutoRecordEnabled(this)
-                        PrivilegedCallRecorder.setAutoRecordEnabled(this, next)
-                        Toast.makeText(
-                            this,
-                            if (next) "Silent Auto Call Recording ON (11:00 PM daily review)" else "Auto Call Recording paused",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        renderSecurityTab()
-                    }
-                }
-            )
-
-            val pendingCount = PrivilegedCallRecorder.getPendingReviewRecordings(this).size
-            llSecurityList.addView(
-                createDarkButton(
-                    "Call Recordings Vault (${if (pendingCount > 0) "$pendingCount to review" else "Saved & Pending"})",
-                    if (pendingCount > 0) "#0F5E4D" else "#1E2530"
-                ) {
-                    startActivity(Intent(this, CallRecordingsActivity::class.java))
-                }
-            )
-        }
-
-        // 5b. Google Drive Backup & Restore (All Chats, Groups & Phone Calls)
-        val lastBakMs = GoogleDriveBackupManager.getLastBackupTimeMs(this)
-        val bakSub = if (lastBakMs > 0L) {
-            "Last: ${SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(lastBakMs))}"
-        } else {
-            "Chats & Calls"
-        }
-        llSecurityList.addView(
-            createDarkButton("☁ Google Drive Backup & Restore ($bakSub)", "#0F5E4D") {
-                GoogleDriveBackupManager.showBackupHubDialog(this) {
-                    restoreBackupLauncher.launch(arrayOf("*/*"))
-                }
-            }
-        )
-
-        // 6. Clean Permissions & Modes Hub (Default Phone, Default SMS, Lock-Screen Calls, Adaptive System Permissions)
-        val allModesReady = DeviceSetupGuard.allCoreModesActive(this)
-        llSecurityList.addView(
-            createDarkButton(
-                if (allModesReady) "⚙ Permissions & Modes (All Active ✓)" else "⚙ Permissions & Modes (Action Needed)",
-                if (allModesReady) "#14532D" else "#9A3412"
-            ) {
-                DeviceSetupGuard.showPermissionsAndModesDialog(
-                    this,
-                    onRequestSmsRole = { requestDefaultSmsRole() },
-                    onRequestDialerRole = { requestDefaultDialerRole() }
-                )
-            }
-        )
-
-        // 7c. Cherishing Blossom Christmas Snowfall Toggle
-        val snowOn = ChristmasTheme.isSnowfallEnabled(this)
-        llSecurityList.addView(
-            createDarkButton(
-                "✨ New Year Sparkles & Confetti: ${if (snowOn) "ON" else "OFF"}",
-                if (snowOn) "#144535" else "#1E2530"
-            ) {
-                val next = !ChristmasTheme.isSnowfallEnabled(this)
-                ChristmasTheme.setSnowfallEnabled(this, next)
-                snowfallView?.setSnowActive(next)
-                Toast.makeText(this, "New Year Sparkles ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
-                renderSecurityTab()
-            }
-        )
-
-        // 7d. Incoming Call Santa Sleigh Flight & Laugh Toggle
-        val santaOn = ChristmasTheme.isSantaFlightEnabled(this)
-        llSecurityList.addView(
-            createDarkButton(
-                "🎆 New Year 2027 Fireworks & Chime: ${if (santaOn) "ON" else "OFF"}",
-                if (santaOn) "#7F1D1D" else "#1E2530"
-            ) {
-                val next = !ChristmasTheme.isSantaFlightEnabled(this)
-                ChristmasTheme.setSantaFlightEnabled(this, next)
-                Toast.makeText(this, "New Year Fireworks & Chime ${if (next) "enabled" else "paused"}", Toast.LENGTH_SHORT).show()
-                renderSecurityTab()
-            }
-        )
-
-        // 7e. WhatsApp-Style Dual Profiles & Linked Devices (Redmi <-> Samsung E2EE Sync)
-        val dualOn = LinkedDevicesManager.isLinked(this)
-        val dualLabel = if (dualOn) "🔗 Dual Profiles: Linked (${LinkedDevicesManager.getRemoteLabel(this)})" else "🔗 Dual Profiles & Linked Devices (Pair 2nd Phone)"
-        llSecurityList.addView(
-            createDarkButton(dualLabel, if (dualOn) "#2A2212" else "#1E2530") {
-                LinkedDevicesManager.showLinkedDevicesHubDialog(this) {
-                    updateProfileSwitcherUi()
-                    renderSecurityTab(forceRebuild = true)
-                    refreshCurrentTab(forceRebuild = true)
-                }
-            }
-        )
-
-        // 7f. Blocked Numbers Manager (Spam Control)
         val blockedSet = MessageStore.getBlockedNumbers(this)
         llSecurityList.addView(
             createDarkButton("🚫 Blocked Numbers (${blockedSet.size})", "#1E2530") {
@@ -2308,9 +2214,54 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // 7g. Universal Background Sync & Alert Reliability (All Phone Brands)
+        if (SmartCommIdentity.isPrivilegedOrExcludedAccount(this)) {
+            val recOn = PrivilegedCallRecorder.isAutoRecordEnabled(this) && PrivilegedCallRecorder.hasMicPermission(this)
+            llSecurityList.addView(
+                createDarkButton(
+                    "🎙 Auto Call Recording: ${if (recOn) "ON (11 PM Review)" else "OFF"}",
+                    if (recOn) "#144535" else "#1E2530"
+                ) {
+                    if (!PrivilegedCallRecorder.hasMicPermission(this)) {
+                        callRecMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        val next = !PrivilegedCallRecorder.isAutoRecordEnabled(this)
+                        PrivilegedCallRecorder.setAutoRecordEnabled(this, next)
+                        Toast.makeText(this, if (next) "Auto Call Recording ON" else "Auto Call Recording paused", Toast.LENGTH_SHORT).show()
+                        renderSecurityTab()
+                    }
+                }
+            )
+            val pendingCount = PrivilegedCallRecorder.getPendingReviewRecordings(this).size
+            llSecurityList.addView(
+                createDarkButton("📁 Call Recordings (${if (pendingCount > 0) "$pendingCount pending" else "Saved"})", "#1E2530") {
+                    startActivity(Intent(this, CallRecordingsActivity::class.java))
+                }
+            )
+        }
+
+        addSectionLabel("BACKUP & APP HEALTH")
+        val lastBakMs = GoogleDriveBackupManager.getLastBackupTimeMs(this)
+        val bakSub = if (lastBakMs > 0L) "Last: ${SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(lastBakMs))}" else "Chats & Calls"
         llSecurityList.addView(
-            createDarkButton("🛡 Background Sync & Alert Setup (All Brands)", "#1E2530") {
+            createDarkButton("☁ Google Drive Backup & Restore ($bakSub)", "#0F5E4D") {
+                GoogleDriveBackupManager.showBackupHubDialog(this) { restoreBackupLauncher.launch(arrayOf("*/*")) }
+            }
+        )
+        val allModesReady = DeviceSetupGuard.allCoreModesActive(this)
+        llSecurityList.addView(
+            createDarkButton(
+                if (allModesReady) "⚙ Default Phone & SMS Permissions (Active ✓)" else "⚙ Permissions & Setup (Action Needed)",
+                if (allModesReady) "#14532D" else "#9A3412"
+            ) {
+                DeviceSetupGuard.showPermissionsAndModesDialog(
+                    this,
+                    onRequestSmsRole = { requestDefaultSmsRole() },
+                    onRequestDialerRole = { requestDefaultDialerRole() }
+                )
+            }
+        )
+        llSecurityList.addView(
+            createDarkButton("🔋 Background Sync Reliability (All Phone Brands)", "#1E2530") {
                 UniversalOemHelper.openBackgroundReliabilityDialog(this)
             }
         )
@@ -2569,7 +2520,7 @@ class MainActivity : AppCompatActivity() {
                     return@post
                 }
                 if (statuses.isEmpty()) {
-                    addEmptyMessage("No active 24-hour statuses yet. Tap 'My Status' above to share the first New Year 2027 update!", llStatusList)
+                    addEmptyMessage("No active 24-hour statuses yet. Tap 'My Status' above to share your first update!", llStatusList)
                     return@post
                 }
 
@@ -2710,7 +2661,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTextStatusDialog() {
         val et = EditText(this).apply {
-            hint = "Write a New Year 2027 or daily update..."
+            hint = "Write a daily status update..."
             ChatBubbleEnhancer.attachSentenceAutoCap(this)
             minLines = 3
         }
@@ -2862,6 +2813,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         headerRow.addView(tvTitle)
+        sprig.visibility = if (SmartThemeEngine.getAppTheme(this) in setOf(SmartThemeEngine.APP_CHRISTMAS, SmartThemeEngine.APP_NEW_YEAR)) View.VISIBLE else View.GONE
         headerRow.addView(sprig)
         headerRow.addView(headerSpacer)
         headerRow.addView(tvHeaderOnlinePill)
@@ -2891,7 +2843,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             isSingleLine = true
-            setPadding(UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7))
+            setPadding(UiHelpers.dp(this@MainActivity, 9), UiHelpers.dp(this@MainActivity, 4), UiHelpers.dp(this@MainActivity, 9), UiHelpers.dp(this@MainActivity, 4))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = UiHelpers.dp(this@MainActivity, 6)
             }
@@ -2910,7 +2862,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             isSingleLine = true
-            setPadding(UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 7))
+            setPadding(UiHelpers.dp(this@MainActivity, 9), UiHelpers.dp(this@MainActivity, 4), UiHelpers.dp(this@MainActivity, 9), UiHelpers.dp(this@MainActivity, 4))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = UiHelpers.dp(this@MainActivity, 6)
             }
@@ -2931,7 +2883,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor(ChristmasTheme.WARM_GOLD))
             gravity = Gravity.CENTER
             background = UiHelpers.makeRoundedDrawable(this@MainActivity, Color.parseColor(ChristmasTheme.CARD_DARK), 14, Color.parseColor(ChristmasTheme.CARD_STROKE))
-            layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 36), UiHelpers.dp(this@MainActivity, 34))
+            layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 30), UiHelpers.dp(this@MainActivity, 27))
             setOnClickListener {
                 Toast.makeText(this@MainActivity, "Syncing linked phone...", Toast.LENGTH_SHORT).show()
                 LinkedDevicesManager.triggerBackgroundSyncNow(this@MainActivity, force = true) { _, msg ->
@@ -2944,8 +2896,6 @@ class MainActivity : AppCompatActivity() {
         llProfileSwitcherBar.addView(btnProfileLocal)
         llProfileSwitcherBar.addView(btnProfileRemote)
         llProfileSwitcherBar.addView(btnProfileSyncNow)
-        root.addView(llProfileSwitcherBar)
-
         // 2. Frosted Dark Search Bar Container (Shown on Calls, Chats, Status, Groups; HIDDEN on Security)
         searchContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3042,8 +2992,9 @@ class MainActivity : AppCompatActivity() {
         searchContainer.addView(etSearch)
         searchContainer.addView(btnClearSearch)
         root.addView(searchContainer)
+        root.addView(llProfileSwitcherBar)
 
-        // 3. Top Festive Tab Strip in EXACT Order: CALLS | CHATS | STATUS | GROUPS | SECURITY
+        // 3. Top Tab Strip in EXACT Order: CALLS | CHATS | STATUS | GROUPS | SECURITY
         val topTabStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(
@@ -3305,7 +3256,7 @@ class MainActivity : AppCompatActivity() {
         val bottomNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = SnowDriftBottomBarDrawable(this@MainActivity)
+            setBackgroundColor(Color.parseColor("#0D1524"))
             setPadding(
                 UiHelpers.dp(this@MainActivity, 6),
                 UiHelpers.dp(this@MainActivity, 14),

@@ -1,8 +1,10 @@
 package com.smartcomm.app
 
 import android.Manifest
+import android.accounts.AccountManager
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ComponentName
 import android.content.ContentProviderOperation
 import android.content.ContentValues
@@ -11,6 +13,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -19,7 +22,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
-import android.widget.CheckBox
+import android.view.Window
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -28,10 +31,18 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
+data class ContactSaveAccount(
+    val label: String,
+    val accountName: String?,
+    val accountType: String?
+)
+
 data class FullContactDetails(
     val contactId: Long = -1L,
     val rawContactId: Long = -1L,
     val lookupKey: String = "",
+    val accountName: String = "",
+    val accountType: String = "",
     val name: String = "",
     val primaryPhone: String = "",
     val secondaryPhone: String = "",
@@ -43,7 +54,61 @@ data class FullContactDetails(
     val isStarred: Boolean = false
 )
 
+/**
+ * Evolved 2027 Native SmartComm Contact Editor:
+ *  - Modern full-screen dark sheet with circular avatar header and clean outlined fields.
+ *  - Top "Save Contact To ▼" account selector defaulting to SmartComm's linked Gmail account,
+ *    listing all synced email accounts on the handset or local Device storage.
+ *  - 100% native inside SmartComm.
+ */
 object SmartContactEditor {
+
+    fun discoverSaveAccounts(context: Context): List<ContactSaveAccount> {
+        val list = ArrayList<ContactSaveAccount>()
+        val seen = HashSet<String>()
+
+        fun addUnique(label: String, name: String?, type: String?) {
+            val k = "${type.orEmpty()}|${name.orEmpty()}".lowercase(Locale.US)
+            if (seen.add(k)) list.add(ContactSaveAccount(label, name, type))
+        }
+
+        val linkedGmail = ContactAndCallStore.getLinkedGmail(context).trim()
+        if (linkedGmail.isNotBlank()) {
+            addUnique("$linkedGmail (SmartComm Default)", linkedGmail, "com.google")
+        }
+
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            try {
+                context.contentResolver.query(
+                    ContactsContract.RawContacts.CONTENT_URI,
+                    arrayOf(ContactsContract.RawContacts.ACCOUNT_NAME, ContactsContract.RawContacts.ACCOUNT_TYPE),
+                    null, null, null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val accName = c.getString(0)?.trim().orEmpty()
+                        val accType = c.getString(1)?.trim().orEmpty()
+                        if (accName.contains("@") && accType.isNotBlank()) {
+                            val tag = if (accType.contains("google", ignoreCase = true)) "Google" else accType.substringAfterLast(".")
+                            addUnique("$accName ($tag)", accName, accType)
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        try {
+            val am = AccountManager.get(context)
+            for (acc in am.accounts) {
+                if (acc.name.contains("@")) {
+                    val tag = if (acc.type.contains("google", ignoreCase = true)) "Google" else acc.type.substringAfterLast(".")
+                    addUnique("${acc.name} ($tag)", acc.name, acc.type)
+                }
+            }
+        } catch (_: Exception) {}
+
+        addUnique("Device (Phone Storage)", null, null)
+        return list
+    }
 
     fun loadDetailsByNumber(context: Context, number: String): FullContactDetails? {
         if (number.isBlank()) return null
@@ -65,18 +130,29 @@ object SmartContactEditor {
         } catch (_: Exception) { return null }
         if (contactId <= 0L) return null
 
-        var rawContactId = -1L
+        var rawContactId = -1L; var accName = ""; var accType = ""
         val phones = ArrayList<String>()
         var email = ""; var org = ""; var title = ""; var addr = ""; var note = ""
         try {
             context.contentResolver.query(
                 ContactsContract.Data.CONTENT_URI,
-                arrayOf(ContactsContract.Data.RAW_CONTACT_ID, ContactsContract.Data.MIMETYPE, ContactsContract.Data.DATA1, ContactsContract.Data.DATA4),
+                arrayOf(
+                    ContactsContract.Data.RAW_CONTACT_ID,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA4,
+                    ContactsContract.RawContacts.ACCOUNT_NAME,
+                    ContactsContract.RawContacts.ACCOUNT_TYPE
+                ),
                 "${ContactsContract.Data.CONTACT_ID} = ?",
                 arrayOf(contactId.toString()), null
             )?.use { c ->
                 while (c.moveToNext()) {
-                    if (rawContactId <= 0L) rawContactId = c.getLong(0)
+                    if (rawContactId <= 0L) {
+                        rawContactId = c.getLong(0)
+                        accName = c.getString(4).orEmpty().trim()
+                        accType = c.getString(5).orEmpty().trim()
+                    }
                     val mime = c.getString(1).orEmpty()
                     val d1 = c.getString(2).orEmpty().trim()
                     val d4 = c.getString(3).orEmpty().trim()
@@ -97,6 +173,7 @@ object SmartContactEditor {
 
         return FullContactDetails(
             contactId = contactId, rawContactId = rawContactId, lookupKey = lookupKey,
+            accountName = accName, accountType = accType,
             name = displayName, primaryPhone = phones.getOrElse(0) { number.trim() },
             secondaryPhone = phones.getOrElse(1) { "" }, email = email,
             organization = org, jobTitle = title, address = addr, note = note, isStarred = isStarred
@@ -107,148 +184,232 @@ object SmartContactEditor {
         openEditOrAddContact(activity, "", "", onSaved)
     }
 
+    private fun roundedBg(context: Context, fillHex: String, radiusDp: Int, strokeHex: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = UiHelpers.dp(context, radiusDp).toFloat()
+            setColor(Color.parseColor(fillHex))
+            if (strokeHex != null) setStroke(UiHelpers.dp(context, 1), Color.parseColor(strokeHex))
+        }
+    }
+
     fun openEditOrAddContact(activity: Activity, number: String, fallbackName: String = "", onChanged: () -> Unit = {}) {
         if (activity.isFinishing || activity.isDestroyed) return
         val existing = if (number.isNotBlank()) loadDetailsByNumber(activity, number) else null
         val isEditing = existing != null && existing.contactId > 0L
 
-        val pad = UiHelpers.dp(activity, 16)
-        val sv = ScrollView(activity)
-        val form = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, UiHelpers.dp(activity, 10), pad, UiHelpers.dp(activity, 8)) }
-
-        fun makeField(hintStr: String, value: String, inputTypeFlag: Int): EditText = EditText(activity).apply {
-            hint = hintStr; setText(value); inputType = inputTypeFlag
-            setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#94A3B8")); textSize = 14f
-            background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor(ChristmasTheme.CARD_DARK), 12, Color.parseColor(ChristmasTheme.CARD_STROKE))
-            val ep = UiHelpers.dp(activity, 11); setPadding(ep, ep, ep, ep)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 9) }
+        val accounts = discoverSaveAccounts(activity)
+        var selectedAccount = if (isEditing && existing != null && existing.accountName.isNotBlank()) {
+            accounts.firstOrNull { it.accountName.equals(existing.accountName, ignoreCase = true) }
+                ?: ContactSaveAccount(existing.accountName, existing.accountName, existing.accountType.ifBlank { "com.google" })
+        } else {
+            accounts.first()
         }
+
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(activity, "#0D1524", 24, "#243752")
+        }
+
+        val topBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#111C2F"))
+            setPadding(UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 14))
+        }
+        topBar.addView(TextView(activity).apply {
+            text = "←"; textSize = 21f; setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(UiHelpers.dp(activity, 4), 0, UiHelpers.dp(activity, 14), 0)
+            setOnClickListener { dialog.dismiss() }
+        })
+        topBar.addView(TextView(activity).apply {
+            text = if (isEditing) "Edit Contact" else "New Contact"
+            textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        if (isEditing && existing != null) {
+            topBar.addView(TextView(activity).apply {
+                text = "🗑"; textSize = 18f; setTextColor(Color.parseColor("#FCA5A5"))
+                setPadding(UiHelpers.dp(activity, 8), 0, UiHelpers.dp(activity, 4), 0)
+                setOnClickListener {
+                    AlertDialog.Builder(activity)
+                        .setTitle("Delete ${existing.name}?")
+                        .setMessage("Permanently remove this contact from your phonebook?")
+                        .setPositiveButton("Delete") { _, _ ->
+                            if (deleteContact(activity, existing)) {
+                                dialog.dismiss()
+                                Toast.makeText(activity, "Contact deleted", Toast.LENGTH_SHORT).show()
+                                onChanged()
+                            } else {
+                                Toast.makeText(activity, "Could not delete contact", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            })
+        }
+        root.addView(topBar)
+
+        val sv = ScrollView(activity).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f) }
+        val form = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = UiHelpers.dp(activity, 18)
+            setPadding(pad, UiHelpers.dp(activity, 14), pad, UiHelpers.dp(activity, 14))
+        }
+
+        val saveToCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(activity, "#142238", 14, "#2A4366")
+            setPadding(UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 10), UiHelpers.dp(activity, 14), UiHelpers.dp(activity, 10))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 16) }
+        }
+        val saveToCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
+        saveToCol.addView(TextView(activity).apply { text = "Save Contact To"; textSize = 11f; setTextColor(Color.parseColor("#8A9EB8")) })
+        val tvSelectedAccount = TextView(activity).apply {
+            text = if (selectedAccount.accountName != null) "G  ${selectedAccount.label}" else "📱  ${selectedAccount.label}"
+            textSize = 13.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#BAE6FD")); isSingleLine = true
+            setPadding(0, UiHelpers.dp(activity, 2), 0, 0)
+        }
+        saveToCol.addView(tvSelectedAccount)
+        saveToCard.addView(saveToCol)
+        saveToCard.addView(TextView(activity).apply { text = "▼"; textSize = 13f; setTextColor(Color.parseColor("#7DD3FC")); setPadding(UiHelpers.dp(activity, 8), 0, 0, 0) })
+        saveToCard.setOnClickListener {
+            val labels = accounts.map { it.label }.toTypedArray()
+            AlertDialog.Builder(activity)
+                .setTitle("Save Contact To Account")
+                .setItems(labels) { _, idx ->
+                    selectedAccount = accounts[idx]
+                    tvSelectedAccount.text = if (selectedAccount.accountName != null) "G  ${selectedAccount.label}" else "📱  ${selectedAccount.label}"
+                }
+                .show()
+        }
+        form.addView(saveToCard)
 
         val initialName = existing?.name?.ifBlank { fallbackName } ?: fallbackName
         val initialPhone = existing?.primaryPhone?.ifBlank { number } ?: number
 
-        val etName = makeField("Full Name", initialName, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-        val etPhone1 = makeField("Phone Number (Primary)", initialPhone, InputType.TYPE_CLASS_PHONE)
-        val etPhone2 = makeField("Second Phone Number (Optional)", existing?.secondaryPhone.orEmpty(), InputType.TYPE_CLASS_PHONE)
-        val etEmail = makeField("Email Address (Optional)", existing?.email.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-        val etOrg = makeField("Organization / Company (Optional)", existing?.organization.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-        val etTitle = makeField("Job Title / Role (Optional)", existing?.jobTitle.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-        val etAddress = makeField("Address / Location (Optional)", existing?.address.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-        val etNote = makeField("Notes (Optional)", existing?.note.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        val avatarWrap = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 16) }
+        }
+        avatarWrap.addView(TextView(activity).apply {
+            text = UiHelpers.initialFor(initialName.ifBlank { "New" })
+            textSize = 26f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(UiHelpers.avatarColorFor(initialName.ifBlank { "New" })) }
+            layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(activity, 68), UiHelpers.dp(activity, 68))
+        })
+        form.addView(avatarWrap)
 
-        val cbStarred = CheckBox(activity).apply {
-            text = "Add to Favorites ★"; isChecked = existing?.isStarred == true
-            setTextColor(Color.parseColor("#FEF3C7")); textSize = 13.5f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 6) }
+        fun makeLabeledField(label: String, hintStr: String, value: String, inputTypeFlag: Int): EditText {
+            form.addView(TextView(activity).apply {
+                text = label; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#8CA3BF"))
+                setPadding(UiHelpers.dp(activity, 4), 0, 0, UiHelpers.dp(activity, 4))
+            })
+            val et = EditText(activity).apply {
+                hint = hintStr; setText(value); inputType = inputTypeFlag
+                setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#64748B")); textSize = 14.5f
+                background = roundedBg(activity, "#141F32", 14, "#263B59")
+                val ep = UiHelpers.dp(activity, 13)
+                setPadding(ep, UiHelpers.dp(activity, 11), ep, UiHelpers.dp(activity, 11))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = UiHelpers.dp(activity, 12) }
+            }
+            form.addView(et)
+            return et
         }
 
-        form.addView(etName); form.addView(etPhone1); form.addView(etPhone2); form.addView(etEmail)
-        form.addView(etOrg); form.addView(etTitle); form.addView(etAddress); form.addView(etNote); form.addView(cbStarred)
+        val etName = makeLabeledField("Full Name", "e.g. Cuthbert BME", initialName, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val etPhone1 = makeLabeledField("Primary Phone", "+255...", initialPhone, InputType.TYPE_CLASS_PHONE)
+        val etPhone2 = makeLabeledField("Second Phone (Optional)", "Work or alternate line", existing?.secondaryPhone.orEmpty(), InputType.TYPE_CLASS_PHONE)
+        val etEmail = makeLabeledField("Email Address (Optional)", "name@email.com", existing?.email.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val etOrg = makeLabeledField("Company / Organization", "Optional", existing?.organization.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val etTitle = makeLabeledField("Job Title / Role", "Optional", existing?.jobTitle.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val etAddress = makeLabeledField("Address / Location", "Optional", existing?.address.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val etNote = makeLabeledField("Notes", "Optional", existing?.note.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
 
-        if (isEditing && existing != null) {
-            val btnDelete = TextView(activity).apply {
-                text = "🗑 Delete Contact"; textSize = 13f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#FCA5A5")); gravity = Gravity.CENTER
-                background = UiHelpers.makeRoundedDrawable(activity, Color.parseColor("#3B1520"), 12, Color.parseColor("#E11D48"))
-                val dp = UiHelpers.dp(activity, 10); setPadding(dp, dp, dp, dp)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = UiHelpers.dp(activity, 4) }
-            }
-            form.addView(btnDelete)
-            sv.addView(form)
-
-            val dlg = AlertDialog.Builder(activity)
-                .setTitle("Edit Contact Profile")
-                .setView(sv)
-                .setPositiveButton("Save Changes") { _, _ ->
-                    val updated = FullContactDetails(
-                        contactId = existing.contactId, rawContactId = existing.rawContactId, lookupKey = existing.lookupKey,
-                        name = etName.text.toString().trim(), primaryPhone = etPhone1.text.toString().trim(),
-                        secondaryPhone = etPhone2.text.toString().trim(), email = etEmail.text.toString().trim(),
-                        organization = etOrg.text.toString().trim(), jobTitle = etTitle.text.toString().trim(),
-                        address = etAddress.text.toString().trim(), note = etNote.text.toString().trim(),
-                        isStarred = cbStarred.isChecked
-                    )
-                    if (updated.name.isBlank() || updated.primaryPhone.isBlank()) {
-                        Toast.makeText(activity, "Name and phone number are required", Toast.LENGTH_SHORT).show(); return@setPositiveButton
-                    }
-                    if (saveOrUpdateFullContact(activity, updated)) {
-                        Toast.makeText(activity, "Updated ${updated.name}", Toast.LENGTH_SHORT).show(); onChanged()
-                    } else {
-                        Toast.makeText(activity, "Allow Contacts permission or use Phone Editor", Toast.LENGTH_LONG).show()
-                    }
-                }
-                .setNeutralButton("Phone Editor") { _, _ -> launchSystemContactEditor(activity, existing, initialPhone) }
-                .setNegativeButton("Cancel", null)
-                .create()
-
-            btnDelete.setOnClickListener {
-                AlertDialog.Builder(activity)
-                    .setTitle("Delete ${existing.name}?")
-                    .setMessage("Remove this contact from your phonebook?")
-                    .setPositiveButton("Delete") { _, _ ->
-                        if (deleteContact(activity, existing)) {
-                            dlg.dismiss(); Toast.makeText(activity, "Contact deleted", Toast.LENGTH_SHORT).show(); onChanged()
-                        } else {
-                            Toast.makeText(activity, "Could not delete contact", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    .setNegativeButton("Cancel", null).show()
-            }
-            dlg.show()
-        } else {
-            sv.addView(form)
-            AlertDialog.Builder(activity)
-                .setTitle(if (number.isBlank()) "Create New Contact" else "Add to Contacts")
-                .setView(sv)
-                .setPositiveButton("Save Contact") { _, _ ->
-                    val created = FullContactDetails(
-                        name = etName.text.toString().trim(), primaryPhone = etPhone1.text.toString().trim(),
-                        secondaryPhone = etPhone2.text.toString().trim(), email = etEmail.text.toString().trim(),
-                        organization = etOrg.text.toString().trim(), jobTitle = etTitle.text.toString().trim(),
-                        address = etAddress.text.toString().trim(), note = etNote.text.toString().trim(),
-                        isStarred = cbStarred.isChecked
-                    )
-                    if (created.name.isBlank() || created.primaryPhone.isBlank()) {
-                        Toast.makeText(activity, "Enter both name and phone number", Toast.LENGTH_SHORT).show(); return@setPositiveButton
-                    }
-                    if (saveOrUpdateFullContact(activity, created)) {
-                        Toast.makeText(activity, "Saved ${created.name}", Toast.LENGTH_SHORT).show(); onChanged()
-                    } else {
-                        Toast.makeText(activity, "Allow Contacts permission or tap Phone Editor", Toast.LENGTH_LONG).show()
-                    }
-                }
-                .setNeutralButton("Phone Editor") { _, _ -> launchSystemContactEditor(activity, null, etPhone1.text.toString().trim().ifBlank { number }) }
-                .setNegativeButton("Cancel", null)
-                .show()
+        var isStarredNow = existing?.isStarred == true
+        val btnFavPill = TextView(activity).apply {
+            gravity = Gravity.CENTER; textSize = 13f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 9), UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 9))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = UiHelpers.dp(activity, 2); bottomMargin = UiHelpers.dp(activity, 6) }
         }
+        fun refreshFavPill() {
+            btnFavPill.text = if (isStarredNow) "★ Favorite Contact" else "☆ Add to Favorites"
+            btnFavPill.setTextColor(Color.parseColor(if (isStarredNow) "#FEF3C7" else "#94A3B8"))
+            btnFavPill.background = roundedBg(activity, if (isStarredNow) "#2E2410" else "#162133", 18, if (isStarredNow) "#FBBF24" else "#2A3E5B")
+        }
+        refreshFavPill()
+        btnFavPill.setOnClickListener { isStarredNow = !isStarredNow; refreshFavPill() }
+        form.addView(btnFavPill)
+
+        sv.addView(form)
+        root.addView(sv)
+
+        val bottomBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#111C2F"))
+            setPadding(UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 12), UiHelpers.dp(activity, 16), UiHelpers.dp(activity, 14))
+        }
+        val btnSave = TextView(activity).apply {
+            text = if (isEditing) "Save Changes" else "Save Contact"
+            textSize = 14.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = roundedBg(activity, "#1D6BFF", 16, "#60A5FA")
+            setPadding(0, UiHelpers.dp(activity, 12), 0, UiHelpers.dp(activity, 12))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = UiHelpers.dp(activity, 10) }
+            setOnClickListener {
+                val payload = FullContactDetails(
+                    contactId = existing?.contactId ?: -1L,
+                    rawContactId = existing?.rawContactId ?: -1L,
+                    lookupKey = existing?.lookupKey.orEmpty(),
+                    accountName = selectedAccount.accountName.orEmpty(),
+                    accountType = selectedAccount.accountType.orEmpty(),
+                    name = etName.text.toString().trim(),
+                    primaryPhone = etPhone1.text.toString().trim(),
+                    secondaryPhone = etPhone2.text.toString().trim(),
+                    email = etEmail.text.toString().trim(),
+                    organization = etOrg.text.toString().trim(),
+                    jobTitle = etTitle.text.toString().trim(),
+                    address = etAddress.text.toString().trim(),
+                    note = etNote.text.toString().trim(),
+                    isStarred = isStarredNow
+                )
+                if (payload.name.isBlank() || payload.primaryPhone.isBlank()) {
+                    Toast.makeText(activity, "Enter both Full Name and Primary Phone", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (saveOrUpdateFullContact(activity, payload, selectedAccount)) {
+                    dialog.dismiss()
+                    Toast.makeText(activity, if (isEditing) "Updated ${payload.name}" else "Saved ${payload.name}", Toast.LENGTH_SHORT).show()
+                    onChanged()
+                } else {
+                    Toast.makeText(activity, "Allow Contacts permission in Permissions & Setup to save contacts", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        val btnCancel = TextView(activity).apply {
+            text = "Cancel"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#CBD5E1")); gravity = Gravity.CENTER
+            background = roundedBg(activity, "#1B2940", 16, "#2D4260")
+            setPadding(0, UiHelpers.dp(activity, 12), 0, UiHelpers.dp(activity, 12))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+            setOnClickListener { dialog.dismiss() }
+        }
+        bottomBar.addView(btnSave); bottomBar.addView(btnCancel)
+        root.addView(bottomBar)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            val dm = activity.resources.displayMetrics
+            setLayout((dm.widthPixels * 0.95f).toInt(), (dm.heightPixels * 0.90f).toInt())
+            setGravity(Gravity.CENTER)
+        }
+        dialog.show()
     }
 
-    fun launchSystemContactEditor(activity: Activity, existing: FullContactDetails?, phoneNumber: String) {
-        try {
-            val intent = if (existing != null && existing.contactId > 0L && existing.lookupKey.isNotBlank()) {
-                val uri = ContactsContract.Contacts.getLookupUri(existing.contactId, existing.lookupKey)
-                Intent(Intent.ACTION_EDIT).apply {
-                    setDataAndType(uri, ContactsContract.Contacts.CONTENT_ITEM_TYPE)
-                    putExtra("finishActivityOnSaveCompleted", true)
-                }
-            } else if (phoneNumber.isNotBlank()) {
-                Intent(Intent.ACTION_INSERT_OR_EDIT).apply {
-                    type = ContactsContract.Contacts.CONTENT_ITEM_TYPE
-                    putExtra(ContactsContract.Intents.Insert.PHONE, phoneNumber)
-                    putExtra("finishActivityOnSaveCompleted", true)
-                }
-            } else {
-                Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI).apply {
-                    putExtra("finishActivityOnSaveCompleted", true)
-                }
-            }
-            activity.startActivity(intent)
-        } catch (_: Exception) {
-            Toast.makeText(activity, "No built-in Contacts editor found on this device", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun saveOrUpdateFullContact(context: Context, details: FullContactDetails): Boolean {
+    fun saveOrUpdateFullContact(context: Context, details: FullContactDetails, targetAccount: ContactSaveAccount? = null): Boolean {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) return false
         return try {
             val ops = ArrayList<ContentProviderOperation>()
@@ -275,17 +436,15 @@ object SmartContactEditor {
                 val cv = ContentValues().apply { put(ContactsContract.Contacts.STARRED, if (details.isStarred) 1 else 0) }
                 context.contentResolver.update(ContactsContract.Contacts.CONTENT_URI, cv, "${ContactsContract.Contacts._ID} = ?", arrayOf(details.contactId.toString()))
             } else {
-                val linkedGmail = ContactAndCallStore.getLinkedGmail(context)
-                val rawBuilder = ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                if (linkedGmail.isNotBlank()) {
-                    rawBuilder.withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, "com.google")
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, linkedGmail)
-                } else {
-                    rawBuilder.withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
-                }
-                rawBuilder.withValue(ContactsContract.RawContacts.STARRED, if (details.isStarred) 1 else 0)
-                ops.add(rawBuilder.build())
+                val accName = targetAccount?.accountName ?: ContactAndCallStore.getLinkedGmail(context).ifBlank { null }
+                val accType = targetAccount?.accountType ?: if (accName != null) "com.google" else null
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, accType)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, accName)
+                        .withValue(ContactsContract.RawContacts.STARRED, if (details.isStarred) 1 else 0)
+                        .build()
+                )
                 appendDataOps(ops, details, useBackRef = true, existingRawId = -1L)
                 context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
             }
@@ -340,7 +499,7 @@ object UniversalOemHelper {
             mfr.contains("tecno") || mfr.contains("infinix") || mfr.contains("itel") ->
                 "Detected Tecno / Infinix / Itel (HiOS / XOS):\n• Phone Master -> Auto-start Management -> Enable SmartComm\n• Battery Lab -> Unrestrict SmartComm"
             mfr.contains("huawei") || mfr.contains("honor") ->
-                "Detected Huawei / Honor (EMUI / HarmonyOS):\n• Settings -> Battery -> App Launch -> SmartComm -> Manage Manually (Auto-launch, Secondary launch, Run in background)"
+                "Detected Huawei / Honor (EMUI / HarmonyOS):\n• Settings -> Battery -> App Launch -> SmartComm -> Manage Manually"
             mfr.contains("oppo") || mfr.contains("realme") || mfr.contains("oneplus") ->
                 "Detected Oppo / Realme / OnePlus:\n• Battery -> Allow background activity & Auto-launch for SmartComm"
             mfr.contains("vivo") ->
@@ -352,7 +511,7 @@ object UniversalOemHelper {
         val statusLine = if (ignoringBattery) "Battery Exemption: ACTIVE ✓" else "Battery Exemption: Not set yet (Tap Allow Battery below)"
 
         AlertDialog.Builder(activity)
-            .setTitle("Universal Background & Alert Setup")
+            .setTitle("Background Sync & Alert Setup")
             .setMessage("$statusLine\n\n$oemGuide")
             .setPositiveButton("Allow Unrestricted Battery") { _, _ -> requestIgnoreBatteryOptimizations(activity) }
             .setNeutralButton("Open OEM Autostart") { _, _ -> openOemAutoStartOrAppSettings(activity) }
@@ -363,9 +522,7 @@ object UniversalOemHelper {
     private fun requestIgnoreBatteryOptimizations(activity: Activity) {
         try {
             activity.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply { data = Uri.parse("package:${activity.packageName}") })
-        } catch (_: Exception) {
-            openOemAutoStartOrAppSettings(activity)
-        }
+        } catch (_: Exception) { openOemAutoStartOrAppSettings(activity) }
     }
 
     private fun openOemAutoStartOrAppSettings(activity: Activity) {

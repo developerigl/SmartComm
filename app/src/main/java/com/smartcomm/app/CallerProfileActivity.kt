@@ -1142,8 +1142,7 @@ class CallerProfileActivity : AppCompatActivity() {
         val opts = arrayOf(
             "Share contact details",
             "Copy primary number",
-            "Reset remembered calling SIM",
-            "Open Phone Contacts Editor"
+            "Reset remembered calling SIM"
         )
         AlertDialog.Builder(this)
             .setTitle(snap.displayName)
@@ -1164,10 +1163,7 @@ class CallerProfileActivity : AppCompatActivity() {
                         for (n in snap.numbers) SmartSimCallPicker.clearRememberedSim(this, n.number)
                         Toast.makeText(this, "Calling SIM preference cleared for ${snap.displayName}", Toast.LENGTH_SHORT).show()
                     }
-                    3 -> {
-                        val details = SmartContactEditor.loadDetailsByNumber(this, snap.numbers.first().number)
-                        SmartContactEditor.launchSystemContactEditor(this, details, snap.numbers.first().number)
-                    }
+
                 }
             }
             .show()

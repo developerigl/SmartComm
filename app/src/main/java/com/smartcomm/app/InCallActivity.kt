@@ -577,7 +577,7 @@ class InCallActivity : AppCompatActivity() {
         root.addView(tvLockWakeFooter)
 
         setContentView(root)
-        ChristmasTheme.attachGentleSnowfall(this)
+        SmartThemeEngine.applyAppThemeToActivity(this, root)
     }
 
     private fun initProximitySensorLock() {
@@ -1130,21 +1130,11 @@ class InCallActivity : AppCompatActivity() {
         val state = SmartInCallService.getCallState(call)
         when (state) {
             Call.STATE_RINGING -> {
-                headerBanner.bannerText = "SmartComm • Happy New Year 2027 ✨"
+                headerBanner.bannerText = "SmartComm • Incoming Call"
                 tvStatus.text = "INCOMING CALL..."
                 tvStatus.setTextColor(Color.parseColor(ChristmasTheme.ICE_CYAN))
-                if (ChristmasTheme.isSantaFlightEnabled(this)) {
-                    santaSleighView.startFlightWithLaugh()
-                    tvRingtoneSub.text = if (ChristmasTheme.isChristmasNewYearSeason()) {
-                        "✨ New Year 2027 Fireworks & Chime • Ringing"
-                    } else {
-                        "SmartComm • Ringing"
-                    }
-                    tvRingtoneSub.visibility = View.VISIBLE
-                } else {
-                    santaSleighView.stopFlightAndLaugh()
-                    tvRingtoneSub.visibility = View.GONE
-                }
+                santaSleighView.stopFlightAndLaugh()
+                tvRingtoneSub.visibility = View.GONE
                 val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                 tvLockWakeFooter.visibility = if (km?.isKeyguardLocked == true) View.VISIBLE else View.GONE
                 incomingSlider.visibility = View.VISIBLE

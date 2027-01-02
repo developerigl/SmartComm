@@ -38,8 +38,8 @@ android {
         applicationId = "com.smartcomm.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "2.7.4"
+        versionCode = 30
+        versionName = "2.7.5"
 
         val defaultRelayUrlEnc = obfuscateForBuild(System.getenv("MEDIA_RELAY_URL") ?: "")
         val defaultRelayKeyEnc = obfuscateForBuild(System.getenv("MEDIA_RELAY_KEY") ?: "")
@@ -96,4 +96,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.google.code.gson:gson:2.11.0")
+    implementation("com.google.zxing:core:3.5.4")
 }
